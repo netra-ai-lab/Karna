@@ -52,7 +52,8 @@ It runs on ONNX Runtime with the `netra-karna` package, on a CPU, without PyTorc
 ## Usage
 
 ```bash
-pip install "netra-karna[cpu]"
+# the package release that knows this model is pending; until then install from GitHub
+pip install "netra-karna[cpu] @ git+https://github.com/netra-ai-lab/Karna"
 ```
 
 ```python
@@ -68,7 +69,7 @@ for chunk in chunks:                         # 16 kHz mono float32, any block si
 live.finish()
 ```
 
-`asr.stream(final="rescore")` decodes each closed utterance again in full context (the S3 system below): more accurate, and a line may be rewritten when it closes. `norm_tau_s=20` makes the input normalisation follow level changes. The Docker image and `karna serve` use it automatically for this model.
+`asr.stream(final="rescore")` decodes each closed utterance again in full context (the S3 system below): more accurate, and a line may be rewritten when it closes. `norm_tau_s=20` makes the input normalisation follow level changes. `karna serve` uses native streaming automatically for this model (`/v1/stream`); the Docker image does not include it yet.
 
 ## Offline and chunked accuracy
 
