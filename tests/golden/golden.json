@@ -2,8 +2,8 @@
   "note": "written by scripts/make_golden.py; references in references.tsv",
   "models": {
     "karna-base": {
-      "fleurs-km-validation-0000.flac": "ការដាំឡើយសម្លៀងបំពាក់គឺធ្ងន់ទទួលឥទ្ធិពលដោយវប្បធម៌ ប៉ៃសានជីន azin នៅពាកយខាងកើត",
-      "fleurs-km-validation-0012.flac": "ទឹកកំពុងហូរហៀរលើទំនប់ទឹកនៅផ្នែកមួយដែលមានប្រវ័ន្ត 100 ហ្វីត",
+      "fleurs-km-validation-0000.flac": "ការដើមឡើយសម្លៀកបំពាក់គឺធ្ងន់ទទួលឥទ្ធិពលដោយវប្បធម៌ ប៉ៃសានជីន azangin នៅពាគខាងកើត",
+      "fleurs-km-validation-0012.flac": "ទឹកកំពុងហូរហៀរលើទំនប់ទឹកនៅផ្នែកមួយដែលមានប្រវ័ង៍ 100 ហ្វីត",
       "librispeech-dummy-0014.flac": "by hairy quilter m a",
       "librispeech-dummy-0019.flac": "the king is flood disgrace in your friends are asking for you"
     },
