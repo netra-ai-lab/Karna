@@ -15,6 +15,13 @@ in its checkpoint and, on resume, rebuilds the same epoch order minus the finish
 units. Delivery is at-least-once: a crash can repeat the tail of a few units, but no
 unit is skipped.
 
+Extra Khmer corpora (``extra_units``: {name: units json}, shards under ``extra_dir``, from
+``scripts/09_prepare_extra.py``) join the DDD units in one shuffled Khmer pool. ``extra_repeat``
+scales each: 2 puts every unit in the epoch twice; 0.25 keeps a different quarter of the units each
+epoch (each unit is drawn from the seed, the epoch and its id). ``khnorm_ddd`` gives DDD targets the
+same normalisation as the extra corpora (``khnorm.normalize_target``; rows it can't use are
+skipped). ``augment`` turns on ``augment.Augmenter`` for every training clip.
+
 Optional FLEURS sources (``fleurs_km_units`` / ``fleurs_en_train``) are mixed in at a fixed
 share of their language's audio (``fleurs_fraction``). They are far smaller than DDD and
 LibriSpeech, so each worker cycles through them in a reshuffled order for as long as the
@@ -27,6 +34,7 @@ import io
 import json
 import random
 from collections.abc import Iterator
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +59,7 @@ class Example:
     text: str  # normalised, vocabulary-filtered
     target: list[int]
     lang: str
+    clean: bool = True  # False when augmentation added noise, a room or a phone channel (speed alone: True)
 
 
 @dataclass
@@ -63,6 +72,7 @@ class Batch:
     texts: list[str]
     langs: list[str]
     done_units: list[str] = field(default_factory=list)
+    clean: torch.Tensor | None = None  # (N,) bool: the clip was not augmented
 
     def __len__(self) -> int:
         return len(self.keys)
@@ -87,6 +97,7 @@ def collate(examples: list[Example]) -> Batch:
     return Batch(
         keys=[e.key for e in examples], audio=audio, audio_lens=audio_lens, targets=targets,
         target_lens=target_lens, texts=[e.text for e in examples], langs=[e.lang for e in examples],
+        clean=torch.tensor([e.clean for e in examples], dtype=torch.bool),
     )
 
 
@@ -135,6 +146,11 @@ class DataConfig:
     buffer_size: int = 384
     num_workers: int = 6
     asr_root: str = str(ASR_ROOT)
+    extra_dir: str | None = None  # EXTRA_DATA_DIR: the extra corpora's shards
+    extra_units: dict = field(default_factory=dict)  # {name: data/extra/<name>_units.json}
+    extra_repeat: dict = field(default_factory=dict)  # {name: factor}, default 1
+    khnorm_ddd: bool = False
+    augment: dict | None = None  # AugConfig fields; None = no augmentation
 
 
 class MixedUnitStream(IterableDataset):
@@ -147,6 +163,32 @@ class MixedUnitStream(IterableDataset):
         self.asr_root = Path(cfg.asr_root)
         ddd = json.loads((root / cfg.ddd_units).read_text())
         self.ddd = {f"d:{shard}": rows for shard, rows in ddd.items()}
+        # extra corpora: "x<r>:<shard>" units (r = repeat index), shards relative to extra_dir
+        self.extra_dir = Path(cfg.extra_dir) if cfg.extra_dir else None
+        self.extra_frac: dict[str, float] = {}  # unit -> keep probability per epoch (< 1 only)
+        for name, path in cfg.extra_units.items():
+            units = json.loads((root / path).read_text())
+            f = float(cfg.extra_repeat.get(name, 1.0))
+            whole, part = int(f), f - int(f)
+            for shard, rows in units.items():
+                for r in range(whole + (1 if part > 0 else 0)):
+                    u = f"x{r}:{shard}"
+                    self.ddd[u] = rows
+                    if r == whole:
+                        self.extra_frac[u] = part
+        if self.extra_dir is None and cfg.extra_units:
+            raise ValueError("extra_units needs extra_dir")
+        self._khnorm = None
+        if cfg.khnorm_ddd:
+            from .khnorm import normalize_target
+
+            self._khnorm = normalize_target
+        self.augmenter = None
+        if cfg.augment is not None:
+            from .augment import AugConfig, Augmenter
+
+            self.augmenter = Augmenter(AugConfig(**cfg.augment))
+        self._aug_rng = np.random.default_rng(seed)
         self.libri: dict[str, list[dict]] = {}
         if cfg.en_fraction > 0:
             items = [json.loads(l) for l in open(root / cfg.libri_train, encoding="utf-8")]
@@ -167,9 +209,17 @@ class MixedUnitStream(IterableDataset):
             for k in range(0, len(items), cfg.libri_unit_size):
                 self.fleurs_en[f"g:{k // cfg.libri_unit_size}"] = items[k : k + cfg.libri_unit_size]
 
+    def _kept(self, unit: str) -> bool:
+        """Fractional repeats: whether this epoch draws ``unit`` (stable per seed, epoch and unit)."""
+        p = self.extra_frac.get(unit)
+        if p is None:
+            return True
+        h = int(hashlib.sha1(f"{self.seed}:{self.epoch}:{unit}".encode()).hexdigest()[:8], 16)
+        return h / 0xFFFFFFFF < p
+
     def unit_order(self) -> tuple[list[str], list[str]]:
         rng = random.Random(self.seed * 100_003 + self.epoch)
-        d, l = sorted(self.ddd), sorted(self.libri)
+        d, l = sorted(u for u in self.ddd if self._kept(u)), sorted(self.libri)
         rng.shuffle(d)
         rng.shuffle(l)
         return [u for u in d if u not in self.done], [u for u in l if u not in self.done]
@@ -181,17 +231,25 @@ class MixedUnitStream(IterableDataset):
     # -- reading
 
     def _read_ddd(self, unit: str) -> Iterator[Example]:
-        shard = unit[2:].split("#")[0]
+        shard = unit.split(":", 1)[1].split("#")[0]
+        extra = unit.startswith("x")
         allowed = set(self.ddd[unit] if unit in self.ddd else self.fleurs_km[unit])
         try:
-            table = pq.read_table(self.asr_root / shard, columns=["audio", "transcript"])
+            pf = pq.ParquetFile((self.extra_dir if extra else self.asr_root) / shard)
+            # 32 rows at a time: a whole DDD shard is ~115 MB of audio bytes, and to_pylist of all
+            # of it in each of the workers came close to the 10 GB job cap.
+            pairs = ((a, t) for b in pf.iter_batches(batch_size=32, columns=["audio", "transcript"])
+                     for a, t in zip(b.column("audio").to_pylist(), b.column("transcript").to_pylist()))
         except Exception:
             return
-        audios = table.column("audio").to_pylist()
-        texts = table.column("transcript").to_pylist()
-        for row, (a, t) in enumerate(zip(audios, texts)):
+        for row, (a, t) in enumerate(pairs):
             if row not in allowed or not a or not a.get("bytes"):
                 continue
+            if self._khnorm is not None and unit.startswith("d:"):
+                tgt = self._khnorm(t, self.vocab, lang="km")
+                if tgt.drop:
+                    continue
+                t = tgt.text
             ex = self._make(f"{shard}:{row}", lambda a=a: decode_wav_bytes(a["bytes"]), t or "", "km")
             if ex is not None:
                 yield ex
@@ -211,12 +269,16 @@ class MixedUnitStream(IterableDataset):
             audio = load()
         except Exception:
             return None
+        clean = True
+        if self.augmenter is not None:
+            audio, tag = self.augmenter(audio, self._aug_rng)
+            clean = tag.split("+")[-1] == "clean"  # a speed change alone still counts as clean
         dur = audio.shape[0] / SAMPLE_RATE
         if not (self.cfg.min_duration <= dur <= self.cfg.max_duration):
             return None
         if not ctc_usable(audio.shape[0], len(target)):
             return None
-        return Example(key, audio, text, target, lang)
+        return Example(key, audio, text, target, lang, clean)
 
     # -- batching
 
@@ -242,21 +304,31 @@ class MixedUnitStream(IterableDataset):
         d_units, l_units = self.unit_order()
         d_units, l_units = d_units[wid::nw], l_units[wid::nw]
         rng = random.Random(self.seed * 7919 + self.epoch * 31 + wid)
+        self._aug_rng = np.random.default_rng([self.seed, self.epoch, wid, len(self.done)])
         sec = {"km": 0.0, "en": 0.0}
         fleurs_sec = {"km": 0.0, "en": 0.0}
         cycles = {"km": self._cycle(sorted(self.fleurs_km), rng), "en": self._cycle(sorted(self.fleurs_en), rng)}
+        # Libri runs out before the Khmer pool does (50 % of the seconds): once it has, keep drawing
+        # English from a reshuffled second pass, so en_fraction holds to the end of the epoch.
+        en_again = self._cycle(sorted(self.libri), rng) if self.libri else None
         buffer: list[Example] = []
         pending: list[str] = []  # units fully read into the buffer, not yet flushed
         di = li = 0
         while di < len(d_units) or li < len(l_units):
             total = sec["km"] + sec["en"]
+            repeat = False
             want_en = li < len(l_units) and (
                 di >= len(d_units) or sec["en"] < self.cfg.en_fraction * max(total, 1e-9)
             )
+            if (not want_en and li >= len(l_units) and di < len(d_units) and en_again is not None
+                    and sec["en"] < self.cfg.en_fraction * max(total, 1e-9)):
+                want_en = repeat = True
             lang = "en" if want_en else "km"
             fleurs = cycles[lang] is not None and fleurs_sec[lang] < self.cfg.fleurs_fraction * max(sec[lang], 1e-9)
             if fleurs:
                 unit = next(cycles[lang])
+            elif repeat:
+                unit = next(en_again)
             elif want_en:
                 unit, li = l_units[li], li + 1
             else:
@@ -268,7 +340,7 @@ class MixedUnitStream(IterableDataset):
                 if fleurs:
                     fleurs_sec[ex.lang] += dur
                 buffer.append(ex)
-            if not fleurs:  # repeated FLEURS units are never done
+            if not fleurs and not repeat:  # repeated FLEURS / second-pass Libri units are never done
                 pending.append(unit)
             if len(buffer) >= self.cfg.buffer_size:
                 yield from self._emit(buffer, pending, rng)
@@ -356,7 +428,7 @@ def load_eval_set(path: Path, vocab: CharVocab, asr_root: Path, *, limit: int | 
         for r in rs:
             a = audios[r["row"]].as_py()
             text = vocab.filter(normalize_text(r["text"], r["lang"]))
-            items.append(EvalItem(f"{shard}:{r['row']}", decode_wav_bytes(a["bytes"]), text, r["lang"]))
+            items.append(EvalItem(r.get("id") or f"{shard}:{r['row']}", decode_wav_bytes(a["bytes"]), text, r["lang"]))
     order = {(r.get("id") or f"{r['shard']}:{r['row']}"): i for i, r in enumerate(rows)}
     items.sort(key=lambda it: order[it.key])
     if cache is not None:

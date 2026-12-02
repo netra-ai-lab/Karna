@@ -28,6 +28,7 @@ import argparse
 import copy
 import json
 import math
+import random
 import os
 import signal
 import sys
@@ -43,7 +44,7 @@ from . import CACHE_DIR, PROJECT_ROOT
 from .ckpt import atomic_save, git_commit, load as load_ckpt, release_host_memory, rng_state, set_rng_state
 from .data import Batch, DataConfig, load_eval_set, make_train_loader
 from .evaluate import evaluate
-from karna_train.model import ArchConfig, PrunableCTC, normalize_audio_
+from karna_train.model import ArchConfig, PrunableCTC, normalize_audio_, normalize_audio_chunked_
 from .offload import CPUOffloadAdamW, GPUAdamW
 from karna.text import BLANK, CharVocab
 
@@ -53,6 +54,8 @@ DEFAULTS: dict = {
     "stage": "finetune",
     "run_dir": None,
     "init": None,  # {"arch", "model"} checkpoint the student starts from
+    # IDENTITY_KEYS that may differ from latest.pt on resume (a deliberate mid-run change, logged)
+    "resume_allow": [],
     "teacher": None,  # same format; required for prune/distill
     "seed": 1234,
     "model": {
@@ -91,8 +94,19 @@ DEFAULTS: dict = {
         "temperature": 1.0,
         "teacher": None,  # output teacher; None = ``teacher``. Same vocabulary and frame rate as the student
         "ctc_weight": 1.0,  # finetune: weight of the CTC term
+        # Only the clips augmentation left unchanged, in full-context batches: the anchor keeps clean
+        # full-context output where it was, and leaves noisy audio and chunk mode to CTC alone (the
+        # teacher's output on noisy audio is what the run is meant to improve on, and a chunk-mode
+        # frame can't see the future a full-context target is built from).
+        "clean_full_only": False,
     },
     "data": {},
+    # Dynamic chunk training (one model for files and streaming): with probability ``prob`` a batch
+    # runs in streaming mode with a chunk size from ``chunks`` and a left context from ``left``
+    # (frames of 20 ms; null = everything before the chunk); otherwise full context.
+    # ``eval_chunk``: also score every eval set in streaming mode at that chunk size.
+    "stream": {"prob": 0.0, "chunks": [8, 16, 32, 64], "left": [None, 64, 128, 256], "eval_chunk": None,
+               "eval_left": None},
     "eval": {
         "every_steps": 500,
         "sets": {"ddd_dev": {"manifest": "data/ddd_dev.jsonl", "limit": 400},
@@ -320,7 +334,8 @@ class Trainer:
         self.data_cfg = DataConfig(**cfg["data"])
         self.vocab = CharVocab.load(self.root / self.data_cfg.vocab) if self.data_cfg.vocab else CharVocab.default()
         self.eval_sets = {
-            name: load_eval_set(self.root / s["manifest"], self.vocab, Path(self.data_cfg.asr_root),
+            name: load_eval_set(self.root / s["manifest"], self.vocab,
+                                Path(os.path.expandvars(s.get("root") or self.data_cfg.asr_root)),
                                 limit=s.get("limit"), cache_dir=CACHE_DIR)
             for name, s in cfg["eval"]["sets"].items()
         }
@@ -386,6 +401,10 @@ class Trainer:
         saved_cfg = deep_update(DEFAULTS, ck["config"])  # keys added since the checkpoint take their defaults
         for key in IDENTITY_KEYS:
             if get_key(saved_cfg, key) != get_key(self.cfg, key):
+                if key in self.cfg.get("resume_allow", []):
+                    print(f"resuming with {key} changed: {get_key(saved_cfg, key)!r} -> "
+                          f"{get_key(self.cfg, key)!r} (resume_allow)", flush=True)
+                    continue
                 raise SystemExit(f"refusing to resume {path}: {key} changed "
                                  f"({get_key(saved_cfg, key)!r} -> {get_key(self.cfg, key)!r}); "
                                  f"use a new run_dir or --resume never")
@@ -434,7 +453,15 @@ class Trainer:
         audio = b.audio.to(self.device, non_blocking=True)
         lens = b.audio_lens.to(self.device, non_blocking=True)
         b.targets, b.target_lens = b.targets.to(self.device), b.target_lens.to(self.device)
-        normalize_audio_(audio, lens)
+        st = self.cfg["stream"]
+        mode = random.Random(self.cfg["seed"] * 1_000_003 + self.step * 7 + self._micro_i)
+        self._micro_i += 1
+        chunk = left = None
+        if st["prob"] > 0 and mode.random() < st["prob"]:
+            chunk, left = mode.choice(st["chunks"]), mode.choice(st["left"])
+            normalize_audio_chunked_(audio, lens, chunk * 320)
+        else:
+            normalize_audio_(audio, lens)
         offload = self.cfg["model"]["precision"] == "offload"
         dtype = torch.bfloat16 if offload else torch.float32
         want_ctc = self.stage == "finetune" or self.cfg["prune"]["ctc_weight"] > 0
@@ -442,7 +469,9 @@ class Trainer:
         hidden = self.layers if self.stage in ("prune", "distill") else None
         stats: dict = {}
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=not offload):
-            out = self.model(audio.to(dtype), lens, hidden_layers=hidden, return_logits=want_ctc or self.kd_weight > 0)
+            out = self.model(audio.to(dtype), lens, hidden_layers=hidden, return_logits=want_ctc or self.kd_weight > 0,
+                             chunk=chunk, left=left)
+            stats["chunk"] = float(chunk or 0)
             loss = torch.zeros((), device=self.device)
             if want_ctc:
                 ctc, ntok = ctc_loss(out["logits"], out["frame_lens"], b)
@@ -454,7 +483,12 @@ class Trainer:
                 with torch.no_grad():
                     tout = self.teacher(audio.to(torch.bfloat16), lens, hidden_layers=hidden,
                                         return_logits=kd_from_teacher)
-            if self.kd_weight > 0:
+            kd_rows = None
+            if self.kd_weight > 0 and self.cfg["kd"]["clean_full_only"]:
+                kd_rows = b.clean.to(self.device) if (chunk is None and b.clean is not None) else None
+                if kd_rows is None or not bool(kd_rows.any()):
+                    kd_rows = False
+            if self.kd_weight > 0 and kd_rows is not False:
                 if kd_from_teacher:
                     t_logits = tout["logits"]
                 else:
@@ -464,6 +498,9 @@ class Trainer:
                 if t_logits.shape[1] != t:
                     raise RuntimeError(f"kd teacher gives {t_logits.shape[1]} frames, the student {t}")
                 valid = torch.arange(t, device=self.device)[None, :] < out["frame_lens"][:, None]
+                if kd_rows is not None:
+                    valid = valid & kd_rows[:, None]
+                    stats["kd_clips"] = float(kd_rows.sum())
                 kd = kd_loss(out["logits"], t_logits, valid, self.cfg["kd"]["temperature"])
                 stats["kd"] = _f(kd)
                 loss = loss + self.kd_weight * kd
@@ -491,6 +528,7 @@ class Trainer:
         t0 = time.time()
         stats_all: list[dict] = []
         secs = secs_en = 0.0
+        self._micro_i = 0
         for _ in range(o["grad_accum"]):
             batch = next(batches)
             secs += batch.seconds
@@ -532,6 +570,14 @@ class Trainer:
         res = evaluate(self.model, self.eval_sets, self.vocab, device=self.device,
                        max_batch_seconds=self.cfg["eval"]["max_batch_seconds"], examples=2)
         flat = {f"{n}.{k}": v for n, r in res.items() for k, v in r.items() if k != "examples"}
+        st = self.cfg["stream"]
+        if st["eval_chunk"]:
+            tag = f"@{st['eval_chunk'] * 20}ms"
+            sres = evaluate(self.model, self.eval_sets, self.vocab, device=self.device,
+                            max_batch_seconds=self.cfg["eval"]["max_batch_seconds"], examples=2,
+                            chunk=st["eval_chunk"], left=st["eval_left"])
+            flat.update({f"{n}{tag}.{k}": v for n, r in sres.items() for k, v in r.items() if k != "examples"})
+            res.update({f"{n}{tag}": r for n, r in sres.items()})
         if self.stage == "prune":
             self.model.eval()
             flat["params_deterministic"] = float(self.model.num_params("deterministic"))

@@ -14,14 +14,16 @@ import editdistance
 import torch
 
 from .data import EvalItem, eval_batches
-from karna_train.model import PrunableCTC, normalize_audio_
+from karna_train.model import PrunableCTC, normalize_audio_, normalize_audio_chunked_
 from karna.text import CharVocab
 
 
 @torch.no_grad()
 def transcribe(model: PrunableCTC, items: list[EvalItem], vocab: CharVocab, *, device: torch.device,
-               max_batch_seconds: float = 200.0) -> tuple[list[str], float]:
-    """Hypotheses in the order of ``items`` and the wall time spent."""
+               max_batch_seconds: float = 200.0, chunk: int | None = None,
+               left: int | None = None) -> tuple[list[str], float]:
+    """Hypotheses in the order of ``items`` and the wall time spent. ``chunk`` / ``left`` (frames):
+    streaming mode, with chunk-causal normalisation (``PrunableCTC.forward``)."""
     was_training = model.training
     model.eval()
     hyps: dict[str, str] = {}
@@ -30,9 +32,12 @@ def transcribe(model: PrunableCTC, items: list[EvalItem], vocab: CharVocab, *, d
     t0 = time.time()
     for batch_items, audio, lens in eval_batches(items, max_batch_seconds):
         audio, lens = audio.to(device), lens.to(device)
-        normalize_audio_(audio, lens)
+        if chunk is None:
+            normalize_audio_(audio, lens)
+        else:
+            normalize_audio_chunked_(audio, lens, chunk * 320)
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast):
-            out = model(audio.to(next(model.parameters()).dtype), lens)
+            out = model(audio.to(next(model.parameters()).dtype), lens, chunk=chunk, left=left)
         ids = out["logits"].argmax(-1).cpu()
         for i, it in enumerate(batch_items):
             hyps[it.key] = vocab.greedy(ids[i, : int(out["frame_lens"][i])].tolist())
@@ -60,10 +65,12 @@ def score(items: list[EvalItem], hyps: list[str]) -> dict:
 
 
 def evaluate(model: PrunableCTC, sets: dict[str, list[EvalItem]], vocab: CharVocab, *, device: torch.device,
-             max_batch_seconds: float = 200.0, examples: int = 0) -> dict:
+             max_batch_seconds: float = 200.0, examples: int = 0, chunk: int | None = None,
+             left: int | None = None) -> dict:
     results = {}
     for name, items in sets.items():
-        hyps, secs = transcribe(model, items, vocab, device=device, max_batch_seconds=max_batch_seconds)
+        hyps, secs = transcribe(model, items, vocab, device=device, max_batch_seconds=max_batch_seconds,
+                                chunk=chunk, left=left)
         res = score(items, hyps)
         audio_s = sum(it.audio.shape[0] for it in items) / 16000
         res["rtf"] = secs / max(audio_s, 1e-9)

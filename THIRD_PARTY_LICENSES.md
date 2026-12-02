@@ -28,6 +28,17 @@ The models were trained on the following. None of it is redistributed in this re
 | [LibriSpeech](https://www.openslr.org/12) | CC BY 4.0 |
 | [FLEURS](https://huggingface.co/datasets/google/fleurs) (Google) | CC BY 4.0 |
 
+Prepared for later training (`training/prepare_extra.sh`), but not used by any released model yet:
+
+| Dataset | Licence |
+| --- | --- |
+| [NTQAI/nxkmer-tts-450](https://huggingface.co/datasets/NTQAI/nxkmer-tts-450) | CC BY 4.0 |
+| [sengtha/iany-khmer-voice](https://huggingface.co/datasets/sengtha/iany-khmer-voice) | CC BY-SA 4.0 (contributors in its `CREDITS.md`) |
+| [seanghay/km-speech-corpus](https://huggingface.co/datasets/seanghay/km-speech-corpus) | CC BY 4.0 |
+| [OpenSLR 42](https://openslr.org/42/) (Google) | CC BY-SA 4.0 |
+| [rinabuoy/khm-asr-open](https://huggingface.co/datasets/rinabuoy/khm-asr-open) | none declared |
+| [seanghay/khmer_grkpp_speech](https://huggingface.co/datasets/seanghay/khmer_grkpp_speech) | none; its card says research use only and that the uploader doesn't own it |
+
 The four clips in `tests/golden/audio/` come from FLEURS (km) and LibriSpeech, under CC BY 4.0; [tests/golden/README.md](tests/golden/README.md) gives the rows.
 
 The language model for beam search, [karna-lm](https://huggingface.co/Netra-Lab/karna-lm), was built by `scripts/build_char_lm.py` from Netra Lab's Khmer and Khmer–English text corpora, the DDD transcripts and the LibriSpeech transcripts; its card and manifest list them. The text isn't redistributed.

@@ -366,8 +366,18 @@ class PrunableCTC(nn.Module):
         audio_lens: torch.Tensor,
         hidden_layers: list[int] | None = None,
         return_logits: bool = True,
+        chunk: int | None = None,
+        left: int | None = None,
     ) -> dict:
         """``audio`` (N, S) already normalised per utterance; returns logits and hidden states.
+
+        ``chunk`` (frames, 20 ms each) switches on streaming mode: frame t attends only to its own
+        chunk and the chunks before it (at most ``left`` frames back when given), and the
+        positional convolution sees zeros after the end of the frame's chunk, as it sees zeros
+        after the end of an utterance (``chunked_pos_conv``). No output then
+        depends on audio after the end of its chunk (beyond the 5 ms the conv front end's last
+        window reaches into the next one), so a chunk-by-chunk engine with caches reproduces it.
+        ``chunk=None`` is the original full-context model, unchanged.
 
         ``hidden_layers`` index the residual stream: 0 is the input to the first
         encoder layer, i the output of layer i, and ``num_layers`` the output of the
@@ -381,8 +391,11 @@ class PrunableCTC(nn.Module):
         t = x.shape[1]
         frame_lens = frame_lens.clamp(max=t)
         pad = torch.arange(t, device=x.device)[None, :] >= frame_lens[:, None]
-        x = self._frontend_rest(x, pad)
-        attn_mask = (~pad)[:, None, None, :] if bool(pad.any()) else None
+        x = self._frontend_rest(x, pad, pos_chunk=chunk)
+        if chunk is not None:
+            attn_mask = chunk_attention_mask(t, chunk, left, pad)
+        else:
+            attn_mask = (~pad)[:, None, None, :] if bool(pad.any()) else None
         want = set(hidden_layers or [])
         hiddens: dict[int, torch.Tensor] = {}
         if 0 in want:
@@ -405,15 +418,18 @@ class PrunableCTC(nn.Module):
             out["logits"] = self.final_proj(x)
         return out
 
-    def _frontend_rest(self, x: torch.Tensor, pad: torch.Tensor) -> torch.Tensor:
+    def _frontend_rest(self, x: torch.Tensor, pad: torch.Tensor, pos_chunk: int | None = None) -> torch.Tensor:
         fr = self.encoder_frontend
         if self.training and fr.grad_scale != 1.0:
             x = _GradScale.apply(x, fr.grad_scale)
         x = fr.post_extract_layer_norm(x)
         x = fr.model_dim_proj(x)
         x = x.masked_fill(pad.unsqueeze(-1), 0.0)
-        enc = fr.pos_conv(x.transpose(1, 2))
-        if fr.remove_pad:
+        if pos_chunk is not None:
+            enc = chunked_pos_conv(fr.pos_conv, x.transpose(1, 2), pos_chunk)
+        else:
+            enc = fr.pos_conv(x.transpose(1, 2))
+        if fr.remove_pad and pos_chunk is None:
             enc = enc[:, :, :-1]
         return x + F.gelu(enc).transpose(1, 2)
 
@@ -535,6 +551,67 @@ def _select_norm(norm: nn.LayerNorm, idx: torch.Tensor) -> None:
     norm.weight = nn.Parameter(norm.weight.index_select(0, idx).clone())
     norm.bias = nn.Parameter(norm.bias.index_select(0, idx).clone())
     norm.normalized_shape = (len(idx),)
+
+
+def chunked_pos_conv(conv: nn.Conv1d, x: torch.Tensor, chunk: int) -> torch.Tensor:
+    """The positional conv (centred, kernel K, padding K/2) in streaming mode: frame t of a chunk
+    reads the real frames before it and inside its chunk, and zeros after the chunk's end, the
+    same zeros it reads after the end of an utterance. ``x`` (N, D, T) -> (N, D, T).
+
+    Linear in its taps, so it splits into a past part (taps on frames t-K/2 .. t, one causal conv
+    over the whole sequence) and a future part (taps on t+1 .. t+K/2-1, one conv per chunk with
+    zeros after it, run as a batch of chunks). A streaming engine needs only the last K/2 input
+    frames as its cache. Tested to equal a per-chunk recomputation in ``test_streaming_train``."""
+    w, bias = conv.weight, conv.bias
+    k, half = w.shape[-1], w.shape[-1] // 2  # tap j reads frame t + j - half
+    n, d, t = x.shape
+    past = F.conv1d(F.pad(x, (half, 0)), w[..., : half + 1], bias, groups=conv.groups)
+    fut_w = w[..., half + 1:]  # offsets 1 .. k-1-half
+    f = fut_w.shape[-1]
+    if f == 0:
+        return past
+    tp = -(-t // chunk) * chunk
+    xc = F.pad(x, (0, tp - t)).view(n, d, tp // chunk, chunk).permute(0, 2, 1, 3).reshape(-1, d, chunk)
+    fut = F.conv1d(F.pad(xc, (0, f))[..., 1:], fut_w, None, groups=conv.groups)
+    fut = fut.view(n, tp // chunk, d, chunk).permute(0, 2, 1, 3).reshape(n, d, tp)[..., :t]
+    return past + fut
+
+
+def chunk_attention_mask(t: int, chunk: int, left: int | None, pad: torch.Tensor) -> torch.Tensor:
+    """(N, 1, T, T) boolean mask, True = may attend: key j is in query i's chunk or an earlier one,
+    no more than ``left`` frames before the query's chunk start, and not padding. A padded query
+    that would see no key at all keeps its chunk's keys (its output is never used)."""
+    idx = torch.arange(t, device=pad.device)
+    c = idx // chunk
+    allowed = c[None, :] <= c[:, None]
+    if left is not None:
+        allowed &= idx[None, :] >= (c[:, None] * chunk - left)
+    mask = allowed[None, None] & ~pad[:, None, None, :]
+    empty = ~mask.any(-1, keepdim=True)
+    return torch.where(empty, allowed[None, None].expand_as(mask), mask)
+
+
+def normalize_audio_chunked_(audio: torch.Tensor, audio_lens: torch.Tensor, chunk_samples: int,
+                             warmup_samples: int = 0, overhang: int = 80) -> None:
+    """Streaming counterpart of ``normalize_audio_``, in place: every sample is normalised with the
+    mean and variance of the audio up to the end of its chunk, which is what a live engine has when
+    that chunk arrives. ``warmup_samples`` > 0 widens the first chunks' statistics to that many
+    samples, which an engine can only match by holding back the start (so the default is 0).
+    ``overhang``: the conv front end's last window per chunk reads 80 samples (400 - 320) past the
+    chunk's end, so each block of statistics ends there: when an engine can compute a chunk's last
+    frame it has exactly those samples, and no sample's statistics come from later audio."""
+    for i, n in enumerate(audio_lens.tolist()):
+        seg = audio[i, :n]
+        x = seg.double()
+        c1 = torch.cumsum(x, 0)
+        c2 = torch.cumsum(x * x, 0)
+        pos = torch.arange(n, device=audio.device)
+        end = (((pos - overhang).clamp(min=0) // chunk_samples) + 1) * chunk_samples + overhang
+        end = end.clamp(min=min(warmup_samples, n), max=n) - 1
+        cnt = (end + 1).double()
+        mean = c1[end] / cnt
+        var = (c2[end] / cnt - mean * mean).clamp_min(0)
+        seg.copy_(((x - mean) / var.sqrt().clamp_min(1e-7)).to(seg.dtype))
 
 
 def normalize_audio_(audio: torch.Tensor, audio_lens: torch.Tensor) -> None:

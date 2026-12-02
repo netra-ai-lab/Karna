@@ -47,6 +47,18 @@ def beam_search(logp: np.ndarray, lm: CharLM | None = None, symbols: np.ndarray 
     one number or one per column (Khmer is written with more characters per second of speech
     than English, so it takes a larger bonus).
     """
+    return beam_search_nbest(logp, lm, symbols, beam, lm_weight, insertion_bonus, top_k, token_min,
+                             blank_skip, nbest=1)[0][0]
+
+
+def beam_search_nbest(logp: np.ndarray, lm: CharLM | None = None, symbols: np.ndarray | None = None,
+                      beam: int = 8, lm_weight: float = 0.5, insertion_bonus=0.0, top_k: int = 8,
+                      token_min: float = -10.0, blank_skip: float = 0.999,
+                      nbest: int | None = None) -> list[tuple[list[int], float, float, float]]:
+    """The final beam, best first: (columns, total score, ln p_ctc, ln p_lm with end of sentence).
+
+    The same search as ``beam_search`` (whose answer is the first entry); ``nbest`` keeps that
+    many (default: the whole beam). A second-pass rescorer (an attention decoder) re-ranks these."""
     logp = np.asarray(logp, np.float32)
     bonus_of = (np.broadcast_to(np.asarray(insertion_bonus, np.float64), (logp.shape[1],)).tolist()
                 if np.ndim(insertion_bonus) else [float(insertion_bonus)] * logp.shape[1])
@@ -99,10 +111,10 @@ def beam_search(logp: np.ndarray, lm: CharLM | None = None, symbols: np.ndarray 
             nxt = dict(ranked)
         beams = nxt
 
-    def final(item) -> float:
-        prefix, b = item
-        end = lm_weight * float(lm.scores(b.state)[0]) if use_lm else 0.0
-        return score(prefix, b) + end
-
-    best = max(beams.items(), key=final)[0]
-    return list(best)
+    out = []
+    for prefix, b in beams.items():
+        lm_total = b.lm + float(lm.scores(b.state)[0]) if use_lm else 0.0
+        out.append((list(prefix), score(prefix, b) + (lm_weight * float(lm.scores(b.state)[0]) if use_lm else 0.0),
+                    _lse(b.pb, b.pnb), lm_total))
+    out.sort(key=lambda x: x[1], reverse=True)    # stable: ties keep the beam's order, as max() did
+    return out[:nbest] if nbest else out

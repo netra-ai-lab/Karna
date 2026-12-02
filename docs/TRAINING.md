@@ -61,6 +61,57 @@ manifests/dev_fleurs.jsonl             FLEURS-km validation
 
 `scripts/01_prepare_data.py` documents each output file at its top. DDD rows recorded at 48 kHz are resampled to 16 kHz when they are read.
 
+### Extra Khmer corpora (prepared; no released model is trained on them yet)
+
+Six more Khmer corpora are downloaded, checked, cleaned and normalised by `training/prepare_extra.sh` (`scripts/09_prepare_extra.py`, code in `karna_train/extra_*.py` and `khnorm.py`). They go to `EXTRA_DATA_DIR/<name>/`. Verify needs a Python with onnxruntime (`INFER_PY`).
+
+| Dataset | Licence |
+| --- | --- |
+| [NTQAI/nxkmer-tts-450](https://huggingface.co/datasets/NTQAI/nxkmer-tts-450) | CC BY 4.0 (auto-gated: accept the terms with your HF account first) |
+| [rinabuoy/khm-asr-open](https://huggingface.co/datasets/rinabuoy/khm-asr-open) | none declared |
+| [seanghay/khmer_grkpp_speech](https://huggingface.co/datasets/seanghay/khmer_grkpp_speech) | research only (the uploader doesn't own it) |
+| [sengtha/iany-khmer-voice](https://huggingface.co/datasets/sengtha/iany-khmer-voice) | CC BY-SA 4.0 |
+| [seanghay/km-speech-corpus](https://huggingface.co/datasets/seanghay/km-speech-corpus) | CC BY 4.0 |
+| [OpenSLR 42](https://openslr.org/42/) | CC BY-SA 4.0 |
+
+Each step is re-runnable on its own:
+
+1. `download` fetches the dataset at a pinned revision and checks sizes and sha256. NTQAI's 60 GB of 48 kHz shards are resampled to 16 kHz one by one as they land.
+2. `audit` is read-only. For every row it measures:
+   - audio: decode, rate, clipping, silence, level, rough SNR, duplicates
+   - text: Unicode form, characters outside the vocabulary, punctuation, digits, spacing, repeats
+3. `clean` writes 16 kHz FLAC shards in the DDD schema and records every row's fate in `rows.parquet`:
+   - targets are normalised by `khnorm.normalize_target`, to DDD's conventions, measured by `--reference`
+   - edge silence over 0.5 s is cut to 0.3 s
+4. `verify` decodes every kept clip with karna-large and excludes:
+   - clips with CER above 0.6
+   - clips with an odd speaking rate and CER above 0.3
+5. `manifests` builds the hold-outs, removes eval overlap and duplicates, and writes the train manifests to `data/extra/`.
+6. `report` writes `data/extra/extra_report.md`, which has to be reviewed before the data is used.
+
+Target conventions (`khnorm.py`):
+- Phrase-break spaces, as in DDD: word-segmented corpora such as OpenSLR 42 get their Khmer–Khmer spaces removed.
+- Khmer digits.
+- No punctuation and no `ៗ`. Neither is in the vocabulary; DDD's targets drop them too.
+- Latin in lower case.
+- Lossless Khmer repairs only:
+  - split vowels
+  - doubled signs
+  - deprecated code points
+  - the legacy `ុ` written for muusikatoan or triisap (`សុី` → `ស៊ី`)
+- Any other unwritable sequence, spoken symbols (`%`, `៛`) and annotation tags drop the row.
+
+Two of the corpora are our real-world test proxies: km-speech-corpus is `kmcorpus` and OpenSLR 42 is `slr42`. The exact clips `scripts/realworld_eval.py` samples are never trained on. Every corpus also gets a dev set (for tuning and early stopping) and a test set (reporting only), held out from every training manifest, the other corpora's included:
+
+| Corpus | dev | test | Split by |
+| --- | --- | --- | --- |
+| km-speech-corpus | `kmcorpus_vid_dev` | `kmcorpus_vid_test` | whole videos |
+| OpenSLR 42 | `slr42_spk_dev` (2 speakers) | `slr42_spk_test` (2 speakers) | speaker |
+| iany-khmer-voice | `iany_dev` (6 speakers, 84 clips) | `iany_test` (8 speakers, 166 clips) | speaker **and** prompt: all 78 speakers read the same 86 prompts, so 24 prompts are held out too. Held-out speakers' other readings are dropped. Training keeps 64 speakers × 62 prompts (2.9 h). |
+| nxkmer-tts-450 | `nxkmer_dev` | `nxkmer_test` | the dataset's own splits |
+| khm-asr-open | `khmasr_dev` (16 blocks of 50 train clips) | `khmasr_test` (its test split) | contiguous blocks: no speaker labels |
+| khmer-grkpp-speech | `grkpp_dev` | `grkpp_test` | contiguous blocks of 20, about 10 % each: one long recording per run of clips |
+
 ## 3. Running one stage
 
 ```bash

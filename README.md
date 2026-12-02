@@ -146,6 +146,54 @@ Karna was trained on about **2,034 hours** of speech, mixed 50/50 between Khmer 
 - **Teachers.** The teachers here are the v2 fine-tuned models (a full pass over the training mix). The teachers on Hugging Face are still the first release's, which score 2.47 (1B) and 3.68 (300M) on DDD.
 - **More results.** [docs/RESULTS.md](docs/RESULTS.md) adds FLEURS-en and LibriSpeech test-other, the first release against v2, and the ablations behind the recipe: pruning without fine-tuning first, and Stage 3 without distillation or with a shorter schedule.
 
+### 4.1 Continued training for streaming (in progress, weights not released)
+
+This is a research result on a continued-training run of karna-base. **It is not a release**: the weights are not published, and two of the added corpora (khm-asr-open and grkpp) have no licence that allows it yet.
+
+The run starts from the 1.3.0 checkpoint and trains for 200,000 steps (CTC only, the full 9,812-character head kept). It adds six Khmer corpora (nxkmer-tts-450, khm-asr-open, grkpp, iany, km-speech-corpus, OpenSLR 42; about 16 h of real speech and 188 h of nxkmer after held-out sets and de-duplication), noise, reverb and phone augmentation, and **dynamic chunk training**: half of the batches use chunked attention (chunks of 160 ms to 1.28 s with a bounded left context), so a single model serves whole files and native streaming. A frozen 1.3.0 copy anchors English with a KL term. There is no distillation from a teacher and no attention decoder.
+
+#### Offline and chunked accuracy
+
+Test sets, greedy CTC, error rates in %. "Full" is the whole utterance at once; the other columns run the same model in chunk mode with unlimited left context. The 1.3.0 checkpoint was never trained for chunks, so it fails there.
+
+| Test set | 1.3.0 full | **new full** | 1.3.0 640 ms | **new 640 ms** | **new 320 ms** | **new 160 ms** |
+|---|---:|---:|---:|---:|---:|---:|
+| DDD | 1.9 | **1.7** | 18.2 | **2.0** | 2.4 | 3.0 |
+| FLEURS-km | 15.2 | **10.7** | 55.1 | **13.2** | 14.9 | 17.4 |
+| km-speech-corpus (held-out videos) | 25.2 | **18.3** | 41.3 | **18.4** | 19.3 | 22.4 |
+| iany (held-out speakers) | 18.6 | **9.0** | 65.9 | **11.1** | 12.8 | 15.6 |
+| OpenSLR 42 (held-out speakers) | 8.8 | **6.6** | 50.6 | **7.1** | 8.8 | 10.5 |
+| khm-asr-open | 15.9 | **11.2** | 61.2 | **13.9** | 15.3 | 17.8 |
+| grkpp | 8.4 | **5.7** | 30.7 | **7.5** | 8.1 | 9.4 |
+| nxkmer | 10.7 | **6.3** | 27.7 | **5.0** | 5.7 | 7.2 |
+| FLEURS-en (WER) | 29.7 | **26.7** | 81.8 | **34.4** | 38.6 | 44.8 |
+| LibriSpeech test-clean (WER) | 10.9 | **10.0** | 66.4 | **13.7** | 16.8 | 21.4 |
+| LibriSpeech test-other (WER) | 23.5 | **21.6** | 74.7 | **28.3** | 32.8 | 38.8 |
+
+- **Full context:** the new model is better on every test set (FLEURS-km 15.2 → 10.7, DDD 1.9 → 1.7, LibriSpeech test-clean 10.9 → 10.0).
+- **Chunked:** at 640 ms the new model is within 0.3 to 3 points of its own full-context error on the Khmer sets (DDD 1.7 → 2.0, FLEURS-km 10.7 → 13.2). English loses more (test-clean 10.0 → 13.7).
+- **Seen corpora:** the new corpora sit in the training mix, so their test sets (held out by speaker, video or block) are in-domain.
+
+#### Streaming benchmark
+
+Simulated live sessions, with the same endpointer for every system and a simulated clock; CPU, 4 threads. Settled-text delay is how long after a character was spoken it became final for good.
+
+| System (FLEURS-km test streams, 10 min each) | clean CER | noise CER | far CER | Settled-text delay (clean) | Chars rewritten per final char | Compute per audio s |
+|---|---:|---:|---:|---:|---:|---:|
+| S0: 1.3.0 + re-decoding workaround | 15.9 | 33.4 | 51.5 | 3.7 s | 2.8 | 0.32 s |
+| S1: new model + workaround | 11.4 | 24.9 | 37.7 | 2.5 s | 1.9 | 0.30 s |
+| S2: new model, native chunk streaming (640 ms) | 12.8 | 24.8 | 39.9 | **0.46 s** | **0** | **0.043 s** |
+| S3: native drafts + one full-context final per sentence | 11.4 | 21.3 | 37.1 | 4.5 s | 0.8 | 0.079 s |
+| S3 with beam search + character LM finals | **10.3** | **18.4** | **34.4** | 4.4 s | 0.8 | 0.085 s |
+
+- **Native streaming (S2)** settles text within about 0.5 s, never rewrites a character, and uses about 7× less compute than the workaround (S0, S1). On Khmer it beats the 1.3.0 workaround (clean 12.8 against 15.9) and is 1 to 2 points behind the new model with the workaround; on English it is behind (LibriSpeech test-other clean: WER 30.2 against 24.1).
+- **S3 with beam search** is the most accurate system on every Khmer stream, and also on English (test-other far-field 46.9 against 82.4 for S0), at about 0.09 s of compute per audio second.
+- **Chunk size:** 640 ms is the default. On the FLEURS-km dev set, error relative to full context is +15% at 1,280 ms, +24% at 640 ms, +43% at 320 ms and +65% at 160 ms. Left context of 2.56 s costs about 7% relative against unbounded.
+- **Long streams:** one hour of continuous speech (52.6 min, no endpointer, no reset, 640 ms chunks, 2.56 s left context) kept memory flat, took 6.2 ms per chunk on a GPU and 31 ms on CPU (0.048 s per audio second), had no late chunks, and showed no accuracy drift between the halves of the stream. With unbounded left context state grows without limit, so it is bounded.
+- **Known weakness:** the running input normalisation is cumulative over the stream; a sudden 20 dB level drop raised second-half CER from 25% to 42%. An optional decaying window (`norm_tau_s`, 20 s) restores 22.7%. It is off by default, as in training.
+
+Everything above comes from `scripts/eval_chunked.py`, `scripts/eval_longstream.py` and `scripts/test_table.py`; results are under `training/runs/eval/chunked/`.
+
 ## 5. Quick start
 
 The quickest way in is the Docker image: a web app and REST API with both models inside.

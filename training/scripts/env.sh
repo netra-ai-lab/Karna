@@ -6,3 +6,7 @@ if [ -z "${PY:-}" ]; then
 fi
 export PY
 export PYTHONPATH="$PWD:$(cd .. && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # karna_train (here) and karna (repo root)
+# fewer glibc malloc arenas: the 6 DataLoader workers each hold 1.2-2.1 GB that rises and falls with the shard they read
+export MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-2}
+# pyarrow allocates through its own jemalloc pool by default, which keeps freed pages; use malloc instead
+export ARROW_DEFAULT_MEMORY_POOL=${ARROW_DEFAULT_MEMORY_POOL:-system}

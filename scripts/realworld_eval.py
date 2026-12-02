@@ -49,8 +49,11 @@ DISK = Path("/run/media/pc/disk1")
 ASR_ROOT = Path(os.environ.get("ASR_ROOT", DISK / "khmer-self-feedback-asr"))
 MANIFESTS = ASR_ROOT / "manifests"
 AUG = Path(os.environ.get("KARNA_AUG_DIR", DISK / "ml-data/datasets/diarization/train/v1/augmentation"))
-CACHE = Path(os.environ.get("KARNA_EVAL_CACHE", DISK / "ml-data/cache/sota-features/realworld"))
-OUT = ROOT / "training" / "runs" / "eval" / "realworld"
+# v2 (2026-11-29): noise and rooms come from the eval side of training/karna_train/noise_split.py,
+# so models trained with augmentation never hear them. v1 drew from the whole pool; its caches and
+# results (realworld/, docs/RESULTS.md section 8) are kept as they were but are not comparable.
+CACHE = Path(os.environ.get("KARNA_EVAL_CACHE", DISK / "ml-data/cache/sota-features/realworld-v2"))
+OUT = ROOT / "training" / "runs" / "eval" / "realworld-v2"
 SEED = 20261126
 
 NATURAL = ("slr42_dev", "slr42_test", "kmcorpus", "cv_km")
@@ -178,9 +181,14 @@ class Corpora:
     """Background noise and room impulse responses, in a fixed shuffled order."""
 
     def __init__(self) -> None:
+        import sys
+
+        sys.path.insert(0, str(ROOT / "training"))
+        from karna_train import noise_split
+
         rng = np.random.default_rng(SEED)
-        self.noises = sorted([*(AUG / "musan").glob("*.wav"), *(AUG / "esc50").glob("*.wav")])
-        self.rirs = sorted((AUG / "rir").glob("*.wav"))
+        self.noises = noise_split.files("noise", "eval", AUG)
+        self.rirs = noise_split.files("rir", "eval", AUG)
         rng.shuffle(self.noises)
         rng.shuffle(self.rirs)
         if not self.noises or not self.rirs:

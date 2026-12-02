@@ -8,6 +8,7 @@ keeps its paths there instead of exporting them in every shell:
     ASR_ROOT         Khmer corpus root: DDD parquet shards, FLEURS-km shards and manifests
     LIBRI_DIR        LibriSpeech download dir (holds LibriSpeech/<subset>/)
     FLEURS_EN_DIR    FLEURS en_us wavs, written by scripts/01_prepare_data.py --only fleurs
+    EXTRA_DATA_DIR   the extra Khmer corpora (scripts/09_prepare_extra.py), <name>/{raw,v1}/ each
     KARNA_CACHE       decoded eval audio, one .pt per eval set
 
 The fairseq2 asset cards for the stock checkpoints are generated from KARNA_MODELS_DIR and
@@ -44,6 +45,8 @@ ASR_ROOT = _env_path("ASR_ROOT", "corpora/khmer")
 LIBRI_DIR = _env_path("LIBRI_DIR", "corpora/librispeech")
 LIBRI_ROOT = LIBRI_DIR / "LibriSpeech"
 FLEURS_EN_DIR = _env_path("FLEURS_EN_DIR", "corpora/fleurs-en")
+#: the extra Khmer corpora of scripts/09_prepare_extra.py, one <name>/{raw,v1}/ folder each
+EXTRA_DIR = _env_path("EXTRA_DATA_DIR", "corpora/extra")
 #: decoded eval audio, one .pt per eval set (~7 GB once every final-eval set is cached)
 CACHE_DIR = _env_path("KARNA_CACHE", "cache")
 
