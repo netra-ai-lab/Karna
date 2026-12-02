@@ -1,18 +1,16 @@
-"""Karna: compact Khmer and English speech recognition (structurally pruned Omnilingual ASR CTC),
-on ONNX Runtime.
+"""Karna: streaming-native Khmer and English speech recognition on ONNX Runtime (CTC, offline too).
 
     import karna
-    print(karna.transcribe("speech.wav"))           # karna-base, downloaded on first use
+    asr = karna.load_model("karna-base-stream")     # downloaded on first use; or "karna-large", a Hugging Face id, a folder
+    asr.transcribe(["a.wav", "b.flac"])             # whole files, full context
 
-    asr = karna.load_model("karna-large")           # or a Hugging Face id, a model folder
-    asr.transcribe(["a.wav", "b.flac"])
-
-    live = asr.stream()                             # live text: feed 16 kHz chunks as they arrive
-    events = live.feed(chunk)                       # partial and final text
+    live = asr.stream()                             # native streaming: feed 16 kHz chunks as they arrive
+    events = live.feed(chunk)                       # partial text that only grows, a final per utterance
 
 Package map:
     asr.py         Karna, load_model, transcribe: the high-level API
-    streaming.py   live transcription: endpointing, partial and final text
+    streaming.py   live transcription for models without a streaming graph: endpointing, re-decoding
+    native_streaming.py  live transcription with a chunk-trained model (inference/stream_engine.py)
     audio.py       files, bytes and arrays -> mono 16 kHz float32
     text.py        the Omnilingual character vocabulary and greedy CTC decoding
     models.py      the released models, their Hugging Face repos and pinned revisions

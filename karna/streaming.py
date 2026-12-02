@@ -1,7 +1,8 @@
-"""Live transcription: endpointed re-decoding (numpy only, no model code).
+"""Live transcription by endpointed re-decoding, for models without a streaming graph (numpy only).
 
-Karna is an offline CTC model. It uses full attention, normalises each utterance as a whole, and was
-trained on 1-25 s clips, so it can't carry state from one chunk to the next. Live text comes from
+Models trained for chunks (karna-base-stream) stream natively instead: see ``native_streaming.py``.
+The other models are offline CTC models: they use full attention, normalise each utterance as a
+whole and were trained on 1-25 s clips, so they can't carry state from one chunk to the next. Live text comes from
 this instead:
 
 1. An energy VAD (``Endpointer``) splits the incoming audio into utterance segments at pauses

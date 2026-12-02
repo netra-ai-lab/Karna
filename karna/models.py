@@ -36,7 +36,7 @@ MODELS = {
                     "params": "217M", "about": "pruned from omniASR CTC-1B; most accurate, best English"},
     "karna-base-stream": {"repo": "Netra-Lab/karna-base-stream", "folder": "onnx",
                           "revision": "a5cd96a64b275c421c5cc0d8793d6979745af274",
-                          "params": "71M", "about": "karna-base trained for chunk streaming: native live transcription"},
+                          "params": "71M", "about": "streaming-native and offline; live text settles in about 0.5 s"},
 }
 DEFAULT_MODEL = "karna-base"
 
