@@ -66,7 +66,7 @@ def test_health_info_and_ui(client):
     assert client.get("/health").json() == {"status": "ok"}
     info = client.get("/v1/info").json()
     assert info["default_model"] == "karna-base" and info["max_seconds"] == 5
-    assert {m["name"] for m in info["models"]} == {"karna-base", "karna-large", "karna-base-stream"}
+    assert {m["name"] for m in info["models"]} == {"karna-base", "karna-large"}
     assert "<title>Karna</title>" in client.get("/").text
     assert client.get("/static/app.css").status_code == 200
 

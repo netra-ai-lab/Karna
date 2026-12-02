@@ -1,7 +1,7 @@
 """Karna: streaming-native Khmer and English speech recognition on ONNX Runtime (CTC, offline too).
 
     import karna
-    asr = karna.load_model("karna-base-stream")     # downloaded on first use; or "karna-large", a Hugging Face id, a folder
+    asr = karna.load_model("karna-base")     # downloaded on first use; or "karna-large", a Hugging Face id, a folder
     asr.transcribe(["a.wav", "b.flac"])             # whole files, full context
 
     live = asr.stream()                             # native streaming: feed 16 kHz chunks as they arrive

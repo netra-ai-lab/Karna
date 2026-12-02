@@ -112,7 +112,7 @@ Stereo is averaged to mono. `transcribe` decodes each input in one pass, and the
 A model trained with dynamic chunks (`netra-model.json` has a `streaming` entry and a `stream.onnx`) streams natively: `asr.stream()` picks `mode="native"` by itself (`mode="rewrite"` forces the re-decoding scheme above). Each chunk is encoded once against a bounded cache, so text settles in about half a second and is never rewritten, and the cost per chunk does not grow with the stream.
 
 ```python
-asr = karna.load_model("karna-base-stream")
+asr = karna.load_model("karna-base")
 live = asr.stream(chunk_ms=640)              # 160-1280; 640 is the default
 for chunk in chunks:
     for event in live.feed(chunk):           # partial and final events, as above

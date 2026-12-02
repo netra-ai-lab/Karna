@@ -12,7 +12,7 @@ nothing is rewritten (``karna.inference.stream_engine``). This class adds the li
   decodes the closed segment once more in full context (and with beam search + LM when the recognizer
   has one), which is more accurate and may rewrite the line: the S3 system of README section 4.1.
 
-    live = karna.load_model("karna-base-stream").stream()      # native when the model supports it
+    live = karna.load_model("karna-base").stream()      # native when the model supports it
     for chunk in chunks:
         for event in live.feed(chunk):
             print(event["type"], event["text"])

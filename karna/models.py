@@ -29,14 +29,11 @@ from .inference.hub import CONFIG_NAME
 #: Move a revision only together with a package release, after uploading (docs/RELEASING.md).
 MODELS = {
     "karna-base": {"repo": "Netra-Lab/karna-base", "folder": "onnx",
-                   "revision": "563d3649971a8f554ec589e5e6d4297079e7173a",
-                   "params": "71M", "about": "pruned from omniASR CTC-300M; fastest"},
+                   "revision": "c537474476a1460d985e76f3ad7f0d0a837bcde6",
+                   "params": "71M", "about": "pruned from omniASR CTC-300M; streaming-native and offline; fastest"},
     "karna-large": {"repo": "Netra-Lab/karna-large", "folder": "onnx",
                     "revision": "d124eca52b4911bd651b3804f775ca63855cc423",
                     "params": "217M", "about": "pruned from omniASR CTC-1B; most accurate, best English"},
-    "karna-base-stream": {"repo": "Netra-Lab/karna-base-stream", "folder": "onnx",
-                          "revision": "a5cd96a64b275c421c5cc0d8793d6979745af274",
-                          "params": "71M", "about": "streaming-native and offline; live text settles in about 0.5 s"},
 }
 DEFAULT_MODEL = "karna-base"
 

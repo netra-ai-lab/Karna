@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netra-karna"
-version = "1.3.0"
+version = "1.4.0"
 description = "Streaming-native Khmer and English speech recognition on ONNX Runtime: compact CTC models that also transcribe files."
 readme = "README.md"
 requires-python = ">=3.10"

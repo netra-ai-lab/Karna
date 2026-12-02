@@ -1,7 +1,7 @@
 """Native ONNX streaming (karna.inference.stream_engine) against the PyTorch ChunkStreamer, on real speech.
 
-    python scripts/check_native_stream.py --folder training/runs/onnx/karna-base-stream \\
-        --ckpt training/runs/base_stream/karna-base-stream.pt --stream fleurs_km@clean --n 4
+    python scripts/check_native_stream.py --folder training/runs/onnx/karna-base \\
+        --ckpt training/runs/base_stream/karna-base.pt --stream fleurs_km@clean --n 4
 """
 import argparse, sys, time
 from pathlib import Path

@@ -13,7 +13,7 @@ with ``norm_tau_s``), the normalised samples the next chunk still needs, and the
     from karna.inference import Recognizer
     from karna.inference.stream_engine import NativeStreamer
 
-    st = NativeStreamer(Recognizer("karna-base-stream"), chunk_ms=640)
+    st = NativeStreamer(Recognizer("karna-base"), chunk_ms=640)
     for block in microphone:               # float32, 16 kHz, any block size
         st.push(block)
         print(st.text)                     # grows; earlier text does not change

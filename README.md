@@ -9,7 +9,6 @@
   <a href="https://github.com/netra-ai-lab/Karna"><b>GitHub</b></a> |
   <a href="https://github.com/netra-ai-lab/Karna/pkgs/container/karna"><b>Docker Image</b></a> |
   <a href="https://pypi.org/project/netra-karna/"><b>PyPI</b></a> |
-  <a href="https://huggingface.co/Netra-Lab/karna-base-stream"><b>Karna-base-stream</b></a> |
   <a href="https://huggingface.co/Netra-Lab/karna-base"><b>Karna-base</b></a> |
   <a href="https://huggingface.co/Netra-Lab/karna-large"><b>Karna-large</b></a> |
   <a href="https://huggingface.co/Darayut/omniASR-CTC-1B-km-en"><b>Fine-tuned 1B</b></a> |
@@ -33,12 +32,12 @@
 </h2>
 
 <p align="center">
-  Khmer and English speech in, text out, as you speak or from a file. <b>karna-base-stream</b> is a 71M-parameter CTC model that streams chunk by chunk and also transcribes whole recordings.
+  Khmer and English speech in, text out, as you speak or from a file. <b>karna-base</b> is a 71M-parameter CTC model that streams chunk by chunk and also transcribes whole recordings.
 </p>
 
 ## 1. Abstract
 
-**karna-base-stream** is a **71M-parameter** CTC speech recogniser for Khmer and English that is **streaming-native and works offline too**. One model, one set of weights:
+**karna-base** is a **71M-parameter** CTC speech recogniser for Khmer and English that is **streaming-native and works offline too**. One model, one set of weights:
 - **Streaming.** It encodes each chunk of audio once (160 ms to 1.28 s, 640 ms by default) against a bounded cache of the last 2.56 s. Text settles about half a second after it is spoken, no character is ever rewritten, cost per chunk stays flat however long the stream runs, and a CPU transcribes about 20× faster than real time.
 - **Offline.** Given a whole file it uses full context, and reaches **1.7% CER on DDD**, 10.7% on FLEURS-km and 10.0% WER on LibriSpeech test-clean (greedy; beam search with a character language model lowers these further).
 
@@ -46,7 +45,7 @@ It runs on ONNX Runtime with no PyTorch. It was trained with dynamic chunk train
 
 ## 2. Dataset
 
-karna-base-stream was trained on about **2,240 hours** of speech, mixed 50/50 between Khmer and English by audio seconds. FLEURS is fixed at 20% of each language's audio and repeated as needed; nxkmer is 20% of the Khmer audio.
+karna-base was trained on about **2,240 hours** of speech, mixed 50/50 between Khmer and English by audio seconds. FLEURS is fixed at 20% of each language's audio and repeated as needed; nxkmer is 20% of the Khmer audio.
 
 ### Sources
 
@@ -118,12 +117,13 @@ khm-asr-open (no licence declared) and grkpp (research only) are in the mix; see
 | FFN units kept (of 98,304 / 245,760) | 11,740 | 41,045 |
 | Encoder sparsity | 80.6% | 78.7% |
 | Stage 1 / 2 / 2b / 3 steps | 62k / 12k / 5k / 24k | 62k / 12k / 5k / 24k |
+| Chunk training (streaming) | 200k steps | – |
 | Compute (GMAC / s of audio) | 5.8 | 12.9 |
 | Total parameters | 71M | 217M |
 
 ## 4. Evaluation
 
-All numbers are for **karna-base-stream** (71M) unless stated, on held-out test sets, in %. Lower is better.
+All numbers are for **karna-base** (71M) unless stated, on held-out test sets, in %. Lower is better.
 
 ### 4.1 Accuracy on test sets
 
@@ -191,7 +191,7 @@ The quickest way in is the Docker image: a web app and REST API with both models
 | :--- | :--- |
 | Platforms | Windows and Linux PCs (x86-64) and ARM64, including Apple Silicon Macs |
 | GPU | Not needed; runs on the CPU |
-| Download | About 1.2 GB (1.4 GB unpacked), karna-base and karna-large included; karna-base-stream is fetched on first use (571 MB with its streaming graph) |
+| Download | About 1.2 GB (1.4 GB unpacked), karna-base and karna-large included; karna-base now includes its streaming graph |
 | Memory | About 0.5 GB idle, 1.7 GB with karna-base in use, 4 GB with both models in use |
 | Speed | karna-base 8.7 s and karna-large 17.0 s per minute of audio (16-thread AMD Zen 3 laptop CPU, batch 8) |
 | Internet | Not needed after the download. Audio never leaves your computer. |
@@ -212,7 +212,7 @@ pip install "netra-karna[cpu]"          # or [gpu] for CUDA, [full] for the web 
 | `server` | The web app and REST API (`karna serve`): fastapi, uvicorn |
 | `full` | `cpu` and `server` |
 
-The first run downloads the ONNX model from [Hugging Face](https://huggingface.co/Netra-Lab/karna-base) and caches it under `~/.cache/huggingface` (`HF_HOME`): karna-base is 287 MB and karna-large 871 MB, plus the 65 MB language model ([karna-lm](https://huggingface.co/Netra-Lab/karna-lm)). `karna download` fetches them ahead of time, for offline use.
+The first run downloads the ONNX model from [Hugging Face](https://huggingface.co/Netra-Lab/karna-base) and caches it under `~/.cache/huggingface` (`HF_HOME`): karna-base is 571 MB (offline and streaming graphs) and karna-large 871 MB, plus the 65 MB language model ([karna-lm](https://huggingface.co/Netra-Lab/karna-lm)). `karna download` fetches them ahead of time, for offline use.
 
 ## 6. Usage
 
@@ -221,7 +221,7 @@ The first run downloads the ONNX model from [Hugging Face](https://huggingface.c
 ```python
 import karna
 
-asr = karna.load_model("karna-base-stream")       # or "karna-large", a Hugging Face id, a local folder
+asr = karna.load_model("karna-base")       # or "karna-large", a Hugging Face id, a local folder
 print(asr.transcribe("speech.wav"))             # one file -> one string
 print(asr.transcribe(["a.wav", "b.flac"]))      # a list -> a list, batched
 print(asr.transcribe((waveform, 44100)))        # a numpy array with its sample rate
@@ -251,7 +251,7 @@ curl http://localhost:8000/v1/jobs/<id>                                         
 curl -o speech.txt "http://localhost:8000/v1/jobs/<id>/export?format=txt"          # or json
 ```
 
-**Live.** The web app's **Live captions** show text as you speak. With karna-base-stream every chunk is encoded once, so the text on screen is already final: each utterance is a line that only grows. Behind it, the `/v1/stream` WebSocket takes 16 kHz PCM frames and sends back partial and final text, and the session is saved as a job when you stop (`"final": "rescore"` in the start message adds a full-context final per utterance). Models without a streaming graph (karna-large, karna-base) are decoded again as each utterance grows. For Khmer, choose **ខ្មែរ**. **Microphone** switches the browser's noise suppression between Filtered (on) and Raw (off). See [docs/USAGE.md](docs/USAGE.md#live-transcription-v1stream).
+**Live.** The web app's **Live captions** show text as you speak. With karna-base every chunk is encoded once, so the text on screen is already final: each utterance is a line that only grows. Behind it, the `/v1/stream` WebSocket takes 16 kHz PCM frames and sends back partial and final text, and the session is saved as a job when you stop (`"final": "rescore"` in the start message adds a full-context final per utterance). Models without a streaming graph (karna-large, karna-base) are decoded again as each utterance grows. For Khmer, choose **ខ្មែរ**. **Microphone** switches the browser's noise suppression between Filtered (on) and Raw (off). See [docs/USAGE.md](docs/USAGE.md#live-transcription-v1stream).
 
 | Setting | Default | Meaning |
 | :--- | :--- | :--- |
@@ -294,7 +294,7 @@ training/run.sh base                               # or: training/run.sh large
 This project is released under the Apache License 2.0 (see [LICENSE](LICENSE)); [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) lists what it builds on.
 - **Weights:** derived from Meta's Omnilingual ASR CTC models, released under Apache 2.0.
 - **`training/karna_train/hardconcrete.py`:** ported from DiariZen, which is MIT-licensed.
-- **Training data:** DDD is CC BY-SA 4.0 ([Digital Divide Data](https://huggingface.co/datasets/Digital-Divide-Data/khmer-speech-dataset)), LibriSpeech, FLEURS, nxkmer-tts-450 and km-speech-corpus are CC BY 4.0, iany and OpenSLR 42 are CC BY-SA 4.0. **khm-asr-open declares no licence and grkpp is research-only; both are in karna-base-stream's training mix and were used at the maintainers' risk.** Check them before commercial use.
+- **Training data:** DDD is CC BY-SA 4.0 ([Digital Divide Data](https://huggingface.co/datasets/Digital-Divide-Data/khmer-speech-dataset)), LibriSpeech, FLEURS, nxkmer-tts-450 and km-speech-corpus are CC BY 4.0, iany and OpenSLR 42 are CC BY-SA 4.0. **khm-asr-open declares no licence and grkpp is research-only; both are in karna-base's training mix and were used at the maintainers' risk.** Check them before commercial use.
 
 ## References
 
