@@ -7,6 +7,7 @@
 # a short name (karna-base) or a Hugging Face repo id. OUT defaults to onnx/<name> next to a
 # release folder. The folder is then checked against PyTorch through the package's own code;
 # CHECK=<folder of audio, or a list of paths> adds real audio to that check.
+# STREAM=1 adds stream.onnx (native chunk streaming; LEFT=<frames>, default 128).
 #
 # Use it:
 #   KARNA_BUNDLES=$(dirname OUT) karna transcribe speech.wav --model <name>
@@ -24,3 +25,5 @@ fi
 args=("$src" "$out")
 [[ -n "${CHECK:-}" ]] && args+=(--check "$CHECK")
 "$PY" -m karna_train.export_onnx "${args[@]}" "$@"
+# STREAM=1 (a chunk-trained model): also write stream.onnx, the native streaming step, into the folder
+[[ -n "${STREAM:-}" ]] && "$PY" -m karna_train.export_stream "$out" --source "$src" ${LEFT:+--left "$LEFT"}

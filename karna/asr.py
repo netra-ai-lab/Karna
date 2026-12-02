@@ -122,8 +122,14 @@ class Karna:
                for s, t in zip(segments, texts)]
         return {"text": " ".join(t["text"] for t in out if t["text"]), "segments": out}
 
+    @property
+    def native_streaming(self) -> bool:
+        """True when the model was trained for chunks and ships a streaming graph."""
+        return "streaming" in (getattr(self.recognizer, "config", None) or {})
+
     def stream(self, partial_interval_s: float = 0.8, language: str = "auto", clean: bool = True,
-               decoder: str = "auto", **endpointer_opts) -> StreamingTranscriber:
+               decoder: str = "auto", mode: str = "auto", chunk_ms: int | None = None,
+               final: str = "native", norm_tau_s: float | None = None, **endpointer_opts):
         """Live transcription: feed 16 kHz mono float32 chunks, get partial and final text as you go.
 
         >>> live = asr.stream()
@@ -132,6 +138,12 @@ class Karna:
         ...         print(event["type"], event["text"])
         >>> live.finish(); live.text
 
+        ``mode``: ``native`` runs the chunk-trained model chunk by chunk (``karna.native_streaming``: the
+        text is settled as it arrives, ``chunk_ms`` sets the latency, 640 by default; ``final="rescore"``
+        decodes each closed utterance again in full context, more accurate, may rewrite the line;
+        ``norm_tau_s`` makes the input normalisation follow level changes); ``rewrite`` is the
+        re-decoding scheme below, for any model. ``auto`` picks native when the model supports it.
+
         ``language`` and ``clean`` are as for ``transcribe``; ``decoder`` applies to finals
         (partials are always greedy, as they are re-decoded often). Speech is split into utterances at
         pauses (``min_silence_ms``, default 600) and at ``max_segment_s`` (default 15); see
@@ -139,6 +151,23 @@ class Karna:
         """
         post = clean_khmer if clean else (lambda text: text)
         rec = self.recognizer
+        if mode not in ("auto", "native", "rewrite"):
+            raise ValueError("mode must be auto, native or rewrite")
+        if mode == "native" and not self.native_streaming:
+            raise ValueError("this model has no streaming graph (it was not trained for chunks)")
+        if mode == "native" or (mode == "auto" and self.native_streaming):
+            from .inference.stream_engine import NativeStreamer
+            from .native_streaming import NativeTranscriber
+
+            if final not in ("native", "rescore"):
+                raise ValueError("final must be native or rescore")
+            extra = {} if self._decoder(decoder) == "greedy" else {"decoder": self._decoder(decoder)}
+            rescore = ((lambda wav: post(rec.transcribe([np.concatenate([np.zeros(self.sample_rate // 2, np.float32), wav,
+                                                                         np.zeros(self.sample_rate // 2, np.float32)])],
+                                                        language=language, **extra)[0]))
+                       if final == "rescore" else None)
+            return NativeTranscriber(NativeStreamer(rec, chunk_ms, norm_tau_s, language), post, rescore,
+                                     sample_rate=self.sample_rate, **endpointer_opts)
 
         def decoders(kind: str):
             extra = {} if kind == "greedy" else {"decoder": kind}

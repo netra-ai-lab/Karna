@@ -107,6 +107,24 @@ For Khmer from a microphone, use karna-large. On the same 50 s recording, karna-
 
 Stereo is averaged to mono. `transcribe` decodes each input in one pass, and the models were trained on 1–25 s clips, so use `transcribe_long` for anything longer than about 30 s. The CLI and the server do this for you.
 
+#### Native streaming (chunk-trained models)
+
+A model trained with dynamic chunks (`netra-model.json` has a `streaming` entry and a `stream.onnx`) streams natively: `asr.stream()` picks `mode="native"` by itself (`mode="rewrite"` forces the re-decoding scheme above). Each chunk is encoded once against a bounded cache, so text settles in about half a second and is never rewritten, and the cost per chunk does not grow with the stream.
+
+```python
+asr = karna.load_model("karna-base-stream")
+live = asr.stream(chunk_ms=640)              # 160-1280; 640 is the default
+for chunk in chunks:
+    for event in live.feed(chunk):           # partial and final events, as above
+        print(event["type"], event["text"])
+live.finish()
+```
+
+- `final="rescore"` decodes each closed utterance again in full context (beam search + LM when the model has one): more accurate, but a line may be rewritten when it closes.
+- `norm_tau_s=20` makes the input normalisation follow level changes (a sudden drop of 20 dB otherwise hurts the rest of the stream); off by default, as in training.
+- Lower-level: `karna.inference.stream_engine.NativeStreamer` (push samples, read `ids` / `text`).
+- Export: `STREAM=1 training/export.sh <checkpoint>` writes `stream.onnx` next to `model.onnx`.
+
 ### Decoding
 
 `decoder` picks how the model's per-frame scores become text:
@@ -203,6 +221,8 @@ Errors are JSON `{"detail": "..."}`:
 - **409:** an export of an unfinished job;
 - **413:** an upload over the size limit;
 - **422:** audio that can't be read, audio over the duration limit, or an unknown model.
+
+For a chunk-trained model the server feeds each block to the model as it arrives (`NativeLiveSession`): there is no draft decoder, `partial` events grow and `final` events close an utterance. The start message may add `"final": "rescore"`; `partial_model` is ignored.
 
 ## Environment variables
 

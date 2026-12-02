@@ -79,8 +79,14 @@ def export_graph(model: PrunableCTC, path: Path, opset: int = 18, exporter: str 
     wrapper = OnnxCTC(_plain(model)).eval()
     audio = torch.randn(2, 16000 * 2)
     lens = torch.tensor([16000 * 2, 16000], dtype=torch.int64)
+    if exporter == "dynamo":
+        try:  # some torch versions reject the batch dimension's range; the TorchScript exporter gives the same graph
+            return export_graph(model, path, opset, "dynamo-only")
+        except Exception as e:  # noqa: BLE001
+            print(f"dynamo export failed ({type(e).__name__}); using the TorchScript exporter", file=sys.stderr)
+            return export_graph(model, path, opset, "torchscript")
     with torch.no_grad():
-        if exporter == "dynamo":
+        if exporter == "dynamo-only":
             batch, samples = torch.export.Dim("batch", min=1), torch.export.Dim("samples", min=800)
             program = torch.onnx.export(
                 wrapper, (audio, lens), dynamo=True, opset_version=opset, external_data=False, verbose=False,
@@ -173,12 +179,12 @@ def main(argv: list[str] | None = None) -> None:
     from karna.audio import load_audio
 
     rec = Recognizer(out, device="cpu")
-    onnx_predict = lambda wavs: rec.transcribe(wavs)  # noqa: E731
+    onnx_predict = lambda wavs: rec.transcribe(wavs, language=None)  # noqa: E731  (plain argmax, as PyTorch)
     torch_predict = lambda wavs: torch_transcribe(model, vocab, wavs)  # noqa: E731
 
     # The frame counts the runtime computes must match the graph's.
     lens = np.array([16000 * 3, 12345, 801], dtype=np.int64)
-    graph = rec.session.run({"audio": np.zeros((3, int(lens.max())), np.float32), "audio_lens": lens})
+    graph = rec.session.run(rec._inputs(np.zeros((3, int(lens.max())), np.float32), lens, None))
     if not np.array_equal(graph["frame_lens"], rec.frame_lengths(lens)):
         sys.exit(f"frame_lens differ: graph {graph['frame_lens']} vs config {rec.frame_lengths(lens)}")
 

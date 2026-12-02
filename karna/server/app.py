@@ -110,8 +110,7 @@ class LiveSession:
                         pass  # not a control message we know: ignore it
             if self.partial is not None:
                 self.partial.cancel()
-            for seg in self.live.flush():
-                await self.final(seg)
+            await self.end()
             text = self.live.text
             job = self.save(text) if text else None
             await self.send({"type": "done", "text": text, "job": job, "reason": reason})
@@ -149,6 +148,11 @@ class LiveSession:
             seg_id, audio = due
             self.partial = asyncio.create_task(self.send_partial(seg_id, self.live.job(audio), len(audio)))
 
+    async def end(self) -> None:
+        """End of the stream: the last segments' finals."""
+        for seg in self.live.flush():
+            await self.final(seg)
+
     async def send_partial(self, seg_id: int, job, samples: int) -> None:
         try:
             text = await self.decode(job, samples / SAMPLE_RATE, self.partial_model)
@@ -165,6 +169,40 @@ class LiveSession:
             text = await self.decode(self.live.job(seg.audio, final=True), len(seg.audio) / SAMPLE_RATE, self.model)
             done = [self.live.accept(seg, text)]
         for event in done:
+            await self.send(event)
+
+
+class NativeLiveSession(LiveSession):
+    """A /v1/stream WebSocket for a chunk-trained model (``karna.native_streaming``): every block of audio
+    is fed to the model on the worker as it arrives, and the partials and finals it returns are sent.
+    Text is settled when it appears, so there is no draft decoder and no re-decoding."""
+
+    def __init__(self, ws: WebSocket, model: str, store: JobStore, engine: Engine, max_seconds: float,
+                 language: str = "auto", decoder: str = "auto", final: str = "native") -> None:
+        super().__init__(ws, model, store, engine, max_seconds, None, language, decoder)
+        self.partial_model = model
+        self.final_mode = final
+        self.live = None  # created on the worker (``start``)
+
+    async def start(self) -> None:
+        def make():
+            return self.engine.load(self.model).stream(language=self.language, decoder=self.decoder,
+                                                       final=self.final_mode)
+        self.live = await asyncio.wrap_future(self.store.submit(make))
+
+    async def audio(self, data: bytes) -> None:
+        data = self.odd + data
+        cut = len(data) - len(data) % 2
+        self.odd = data[cut:]
+        if not cut:
+            return
+        pcm = np.frombuffer(data[:cut], dtype="<i2")[: self.limit - self.samples].astype(np.float32) / 32768.0
+        self.samples += len(pcm)
+        for event in await self.decode(lambda: self.live.feed(pcm), len(pcm) / SAMPLE_RATE, self.model):
+            await self.send(event)
+
+    async def end(self) -> None:
+        for event in await self.decode(self.live.finish, 0.0, self.model):
             await self.send(event)
 
 
@@ -287,13 +325,24 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
                 await ws.send_json({"type": "error", "detail": f"unknown model {name!r}: use one of {sorted(MODELS)}"})
                 await ws.close(1008, "unknown model")
                 return
+        if (start.get("final") or "native") not in ("native", "rescore"):
+            await ws.send_json({"type": "error", "detail": "final must be native or rescore"})
+            await ws.close(1008, "unknown final")
+            return
         if live["sessions"] >= settings.max_streams:
             await ws.close(1013, "busy: too many live sessions")
             return
         live["sessions"] += 1
         try:
-            await LiveSession(ws, model, store, engine, settings.max_stream_seconds, partial_model, language,
-                              decoder).run()
+            native = await asyncio.wrap_future(store.submit(lambda: getattr(engine.load(model), "native_streaming", False)))
+            if native:
+                session = NativeLiveSession(ws, model, store, engine, settings.max_stream_seconds, language, decoder,
+                                            final=start.get("final") or "native")
+                await session.start()
+                await session.run()
+            else:
+                await LiveSession(ws, model, store, engine, settings.max_stream_seconds, partial_model, language,
+                                  decoder).run()
         finally:
             live["sessions"] -= 1
 
