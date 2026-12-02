@@ -34,6 +34,9 @@ MODELS = {
     "karna-large": {"repo": "Netra-Lab/karna-large", "folder": "onnx",
                     "revision": "d124eca52b4911bd651b3804f775ca63855cc423",
                     "params": "217M", "about": "pruned from omniASR CTC-1B; most accurate, best English"},
+    "karna-base-stream": {"repo": "Netra-Lab/karna-base-stream", "folder": "onnx",
+                          "revision": "a5cd96a64b275c421c5cc0d8793d6979745af274",
+                          "params": "71M", "about": "karna-base trained for chunk streaming: native live transcription"},
 }
 DEFAULT_MODEL = "karna-base"
 

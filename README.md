@@ -146,9 +146,9 @@ Karna was trained on about **2,034 hours** of speech, mixed 50/50 between Khmer 
 - **Teachers.** The teachers here are the v2 fine-tuned models (a full pass over the training mix). The teachers on Hugging Face are still the first release's, which score 2.47 (1B) and 3.68 (300M) on DDD.
 - **More results.** [docs/RESULTS.md](docs/RESULTS.md) adds FLEURS-en and LibriSpeech test-other, the first release against v2, and the ablations behind the recipe: pruning without fine-tuning first, and Stage 3 without distillation or with a shorter schedule.
 
-### 4.1 Continued training for streaming (in progress, weights not released)
+### 4.1 Continued training for streaming: karna-base-stream
 
-This is a research result on a continued-training run of karna-base. **It is not a release**: the weights are not published, and two of the added corpora (khm-asr-open and grkpp) have no licence that allows it yet.
+Released as [`Netra-Lab/karna-base-stream`](https://huggingface.co/Netra-Lab/karna-base-stream): karna-base trained on with six more Khmer corpora and dynamic chunk training, so one model serves whole files and native streaming. `karna.load_model("karna-base-stream")` (package code on `master`, not yet in a PyPI release). **Licence note:** khm-asr-open (no licence declared) and grkpp (research only) are in its training data, used at the maintainers' risk; check before commercial use.
 
 The run starts from the 1.3.0 checkpoint and trains for 200,000 steps (CTC only, the full 9,812-character head kept). It adds six Khmer corpora (nxkmer-tts-450, khm-asr-open, grkpp, iany, km-speech-corpus, OpenSLR 42; about 16 h of real speech and 188 h of nxkmer after held-out sets and de-duplication), noise, reverb and phone augmentation, and **dynamic chunk training**: half of the batches use chunked attention (chunks of 160 ms to 1.28 s with a bounded left context), so a single model serves whole files and native streaming. A frozen 1.3.0 copy anchors English with a KL term. There is no distillation from a teacher and no attention decoder.
 

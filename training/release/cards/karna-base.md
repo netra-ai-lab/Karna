@@ -64,9 +64,9 @@ Test sets; greedy CTC decoding, no language model. CER for Khmer, WER for Englis
 
 *Inference time* for one 60 s utterance (batch 1, bf16, median of 20 runs), at 0% sparsity (the fine-tuned teacher) and about 80% (Karna).
 
-## Continued training for streaming (in progress, weights not released)
+## Continued training for streaming: karna-base-stream
 
-This is a research result on a continued-training run of karna-base. **It is not a release**: the weights are not published, and two of the added corpora (khm-asr-open and grkpp) have no licence that allows it yet.
+Released as [`Netra-Lab/karna-base-stream`](https://huggingface.co/Netra-Lab/karna-base-stream): karna-base trained on with six more Khmer corpora and dynamic chunk training, so one model serves whole files and native streaming. `karna.load_model("karna-base-stream")` (package code on `master`, not yet in a PyPI release). **Licence note:** khm-asr-open (no licence declared) and grkpp (research only) are in its training data, used at the maintainers' risk; check before commercial use.
 
 The run starts from the 1.3.0 checkpoint and trains for 200,000 steps (CTC only, the full 9,812-character head kept). It adds six Khmer corpora (nxkmer-tts-450, khm-asr-open, grkpp, iany, km-speech-corpus, OpenSLR 42; about 16 h of real speech and 188 h of nxkmer after held-out sets and de-duplication), noise, reverb and phone augmentation, and **dynamic chunk training**: half of the batches use chunked attention (chunks of 160 ms to 1.28 s with a bounded left context), so a single model serves whole files and native streaming. A frozen 1.3.0 copy anchors English with a KL term. There is no distillation from a teacher and no attention decoder.
 
@@ -110,7 +110,7 @@ Simulated live sessions, with the same endpointer for every system and a simulat
 - **Long streams:** one hour of continuous speech (52.6 min, no endpointer, no reset, 640 ms chunks, 2.56 s left context) kept memory flat, took 6.2 ms per chunk on a GPU and 31 ms on CPU (0.048 s per audio second), had no late chunks, and showed no accuracy drift between the halves of the stream. With unbounded left context state grows without limit, so it is bounded.
 - **Known weakness:** the running input normalisation is cumulative over the stream; a sudden 20 dB level drop raised second-half CER from 25% to 42%. An optional decaying window (`norm_tau_s`, 20 s) restores 22.7%. It is off by default, as in training.
 
-Details and scripts: [github.com/netra-ai-lab/Karna](https://github.com/netra-ai-lab/Karna). The weights on this page are still the 1.3.0 release.
+Details and scripts: [github.com/netra-ai-lab/Karna](https://github.com/netra-ai-lab/Karna). This page's weights are still karna-base 1.3.0; the streaming model is [karna-base-stream](https://huggingface.co/Netra-Lab/karna-base-stream).
 
 ## Architecture
 
