@@ -86,7 +86,44 @@ khm-asr-open (no licence declared) and grkpp (research only) are in the mix; see
 - pre-LayerNorm transformer layers;
 - a linear CTC head over Omnilingual's 9,812-character vocabulary.
 
-**Streaming.** During training, half of the batches use chunked attention (chunks of 160 ms to 1.28 s, a left context of none, 64, 128 or 256 frames), a positional convolution that sees nothing after the chunk, and chunked running input normalisation. At run time a chunk is encoded once against cached keys and values of the last `left` frames (2.56 s by default), so the cost per chunk is constant. A frozen copy of an earlier model anchors English with a KL term on clean batches.
+### How karna-base learns to stream
+
+A speech encoder trained on whole utterances cannot simply be fed audio piece by piece: each of its parts assumes it can see the end of the clip. Three of them do (see the table below), so karna-base was trained to work with and without that view, in the same weights.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/streaming_attention.png" width="1000" alt="Three attention masks: full context, chunked without past, chunked with left context" />
+</p>
+
+<p><em>Figure 2: Which frames each frame may attend to. Left: full context, used for files. Middle: attention restricted to the frame's own chunk. Right: the chunk plus the frames before it (the left context), which is what streaming uses. Drawn with the training code's own mask rule for 48 frames in chunks of 8 (160 ms) and a left context of 16 frames; a frame never sees audio that has not been spoken yet.</em></p>
+
+| What the offline model assumes | What streaming needs | What we changed in training |
+| --- | --- | --- |
+| Self-attention sees every frame of the clip | A frame can only use audio that has already arrived | A chunk attention mask: a frame sees its own chunk and up to `left` frames before it (Figure 2) |
+| The input is normalised with the mean and variance of the whole clip | The whole clip does not exist yet | Running normalisation: each sample is normalised with the statistics of the audio up to the end of its chunk |
+| The convolutional position encoder reads frames on both sides | Future frames do not exist yet | Zero-future positional conv: it reads the real frames before it and inside its chunk, and zeros after the chunk's end |
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/streaming_training.png" width="1000" alt="Each training batch is full-context or chunked; both train the same weights with a CTC loss, and clean full-context clips also get a KL term to a frozen anchor model" />
+</p>
+
+<p><em>Figure 3: The training recipe. The six extra Khmer corpora and noise, reverberation and speed augmentation feed every batch. Half of the batches are full-context, half are chunked with a chunk size drawn between 160 ms and 1.28 s and a left context of none, 1.28, 2.56 or 5.12 s. Both kinds update the same weights, so one model serves files and live audio. A KL term to a frozen earlier model, on clean full-context clips only, keeps English from drifting.</em></p>
+
+- **Why a mix of both.** Training only on chunks costs accuracy on whole files; training only on whole clips fails the moment a chunk is cut. Drawing the chunk size and the left context at random makes the model robust to the chunk size chosen at run time (the sweep in §4.1 covers 160 ms to 1,280 ms).
+- **Why zeros after the chunk.** Removing the future taps of the positional convolution outright made the released model output nothing (CER 1.000). Reading zeros after the chunk is what the convolution already sees at the end of an utterance, so the model recovered within about 80 training steps.
+- **Why the anchor.** Continued training on a mostly Khmer pool pulls English away from its earlier accuracy, so clean full-context clips are also matched to the frozen earlier model's output distribution.
+- **Training length.** 200k steps, on a pool of about 2,240 h of audio that includes the six added Khmer corpora.
+
+### How it runs
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/streaming_runtime.png" width="1000" alt="Audio arrives in 640 ms chunks; each chunk is encoded once with cached positional-convolution frames and attention keys and values, and appends characters to the text" />
+</p>
+
+<p><em>Figure 4: One step of native streaming. Each 640 ms chunk goes through the network once, with the cached frames of the positional convolution and the cached attention keys and values of the last 2.56 s. The CTC argmax of the chunk's frames is appended to the text and never rewritten. Optionally a finished sentence is decoded once more with full context, beam search and the language model.</em></p>
+
+The exported `stream.onnx` is one such step: it takes the chunk's normalised samples, the caches and a language bias, and returns the chunk's CTC ids and the updated caches (at most 128 frames, 2.56 s, are kept). The running sums, buffering and endpointing stay in numpy, in `karna/inference/stream_engine.py`. Its output equals the PyTorch streaming mode id for id (3,377 of 3,377 on 68 s of speech), and because each chunk sees a fixed-size cache, the cost per chunk does not grow with the stream: 6.2 ms per 640 ms chunk on a GPU, 31 ms on a CPU, with memory flat over 52.6 minutes.
+
+Three ways to use it, from fastest to most accurate (numbers in §4.2): native streaming (text settles in about 0.5 s and is never rewritten); native with a full-context final per sentence (`final="rescore"`); and the same with beam search and the language model.
 
 **What pruning removes.** Each encoder layer keeps only the attention heads and FFN units that the L0 gates leave open, so every layer has its own width. The model dimension, the CNN front end and the CTC head stay intact.
 
@@ -94,13 +131,13 @@ khm-asr-open (no licence declared) and grkpp (research only) are in the mix; see
   <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/pruning.png" width="1000" alt="The fine-tuned omniASR CTC-1B before structured pruning and karna-large after: CNN and CTC head kept, attention heads and FFN units removed" />
 </p>
 
-<p><em>Figure 2: Structured pruning removes whole attention heads (MHA) and FFN units from every transformer layer, chosen by one Hard Concrete gate each; the CNN front end is kept. Each cell is a quarter of a layer's heads or FFN units: layer 12 of karna-large keeps 11 of 16 heads and 3,788 of 5,120 FFN units, and layer 40 keeps no heads and 264 FFN units. Training runs in five steps: fine-tune, prune, cut, distil with the mask frozen, and recover with CTC and logit distillation ([docs/DESIGN.md](docs/DESIGN.md)).</em></p>
+<p><em>Figure 5: Structured pruning removes whole attention heads (MHA) and FFN units from every transformer layer, chosen by one Hard Concrete gate each; the CNN front end is kept. Each cell is a quarter of a layer's heads or FFN units: layer 12 of karna-large keeps 11 of 16 heads and 3,788 of 5,120 FFN units, and layer 40 keeps no heads and 264 FFN units. Training runs in five steps: fine-tune, prune, cut, distil with the mask frozen, and recover with CTC and logit distillation ([docs/DESIGN.md](docs/DESIGN.md)).</em></p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/inference_time.png" width="560" alt="Inference time for 60 s of audio at 0% and 80% encoder sparsity, for the base and large models" />
 </p>
 
-<p><em>Figure 3: Inference time before and after pruning, for one 60 s utterance (batch 1, bf16, median of 20 runs on one machine; `training/scripts/07_time_inference.py`). At about 80% encoder sparsity karna-base runs 1.6× faster than its teacher and karna-large 2.2× faster. Over the batched test sets (the Speed column below) the speed-ups are 1.8× and 2.4×.</em></p>
+<p><em>Figure 6: Inference time before and after pruning, for one 60 s utterance (batch 1, bf16, median of 20 runs on one machine; `training/scripts/07_time_inference.py`). At about 80% encoder sparsity karna-base runs 1.6× faster than its teacher and karna-large 2.2× faster. Over the batched test sets (the Speed column below) the speed-ups are 1.8× and 2.4×.</em></p>
 
 | Feature | Detail |
 | :--- | :--- |
