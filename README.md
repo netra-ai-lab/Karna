@@ -108,9 +108,9 @@ A speech encoder trained on whole utterances cannot simply be fed audio piece by
 
 <p><em>Figure 3: The training recipe. The six extra Khmer corpora and noise, reverberation and speed augmentation feed every batch. Half of the batches are full-context, half are chunked with a chunk size drawn between 160 ms and 1.28 s and a left context of none, 1.28, 2.56 or 5.12 s. Both kinds update the same weights, so one model serves files and live audio. A KL term to a frozen earlier model, on clean full-context clips only, keeps English from drifting.</em></p>
 
-- **Why a mix of both.** Training only on chunks costs accuracy on whole files; training only on whole clips fails the moment a chunk is cut. Drawing the chunk size and the left context at random makes the model robust to the chunk size chosen at run time (the sweep in §4.1 covers 160 ms to 1,280 ms).
+- **A mix of both.** Every batch is full context or chunked, so one set of weights serves files and live audio. Drawing the chunk size and the left context at random makes the model robust to the chunk size chosen at run time (the sweep in §4.1 covers 160 ms to 1,280 ms).
 - **Why zeros after the chunk.** Removing the future taps of the positional convolution outright made the released model output nothing (CER 1.000). Reading zeros after the chunk is what the convolution already sees at the end of an utterance, so the model recovered within about 80 training steps.
-- **Why the anchor.** Continued training on a mostly Khmer pool pulls English away from its earlier accuracy, so clean full-context clips are also matched to the frozen earlier model's output distribution.
+- **The anchor.** The added data is almost all Khmer, so, as in the earlier release recipe, clean full-context clips are also matched to the frozen starting model's output distribution, to keep English from drifting.
 - **Training length.** 200k steps, on a pool of about 2,240 h of audio that includes the six added Khmer corpora.
 
 ### How it runs
