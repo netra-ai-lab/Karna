@@ -50,6 +50,22 @@ It runs on ONNX Runtime with the `netra-karna` package, on a CPU, without PyTorc
 
 > **Licence note.** Two of the training corpora have unsettled terms: khm-asr-open declares no licence, and grkpp is research-only. They were used at the maintainers' risk. Check before commercial use.
 
+## How it streams
+
+A speech encoder trained on whole files assumes it can see the end of the clip. karna-base was taught to work with and without that view, in the same weights.
+
+<p align="center"><img src="https://huggingface.co/Netra-Lab/karna-base/resolve/main/assets/streaming_attention.png" width="900" alt="A real 9.5 s clip as loudness bars. Offline, every frame sees the whole clip. Streaming, the current 640 ms chunk sees itself and the 2.56 s before it." /></p>
+
+*What a frame may use, on a real clip (FLEURS km validation 0000; each bar is 80 ms). Offline, every frame attends to the whole utterance. Streaming, the current 640 ms chunk (orange) attends to itself and the 2.56 s before it (yellow, cached); older audio (grey) is dropped, and the rest has not been spoken yet.*
+
+<p align="center"><img src="https://huggingface.co/Netra-Lab/karna-base/resolve/main/assets/streaming_training.png" width="900" alt="The training data, full-context and chunked batches, the three parts that stop looking ahead, and the losses" /></p>
+
+*What it was taught. Every batch is full context or chunked, with a chunk of 160 ms to 1.28 s and a left context of none, 1.28, 2.56 or 5.12 s drawn at random. In a chunked batch, attention, the position convolution and the normalisation stop using audio after the chunk. Both kinds train the same weights with CTC; a KL term to the frozen starting model on clean full-context clips keeps English steady.*
+
+<p align="center"><img src="https://huggingface.co/Netra-Lab/karna-base/resolve/main/assets/streaming_runtime.png" width="900" alt="The clip streamed by karna-base, steps 7 to 13: each step encodes one 640 ms chunk and appends the characters it produced" /></p>
+
+*The same clip streamed by karna-base, steps 7 to 13 of 15. Each step encodes one new 640 ms chunk against the cached 2.56 s and appends the characters it produced (highlighted); earlier text never changes. This is the model's real output (greedy).*
+
 ## Usage
 
 ```bash

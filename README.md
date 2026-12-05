@@ -91,10 +91,10 @@ khm-asr-open (no licence declared) and grkpp (research only) are in the mix; see
 A speech encoder trained on whole utterances cannot simply be fed audio piece by piece: each of its parts assumes it can see the end of the clip. Three of them do (see the table below), so karna-base was trained to work with and without that view, in the same weights.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/streaming_attention.png" width="1000" alt="Three attention masks: full context, chunked without past, chunked with left context" />
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/streaming_attention.png" width="1000" alt="A real 9.5 s clip as loudness bars. Offline, every frame sees the whole clip. Streaming, the current 640 ms chunk sees itself and the 2.56 s before it; older audio is dropped and the rest is not spoken yet." />
 </p>
 
-<p><em>Figure 2: Which frames each frame may attend to. Left: full context, used for files. Middle: attention restricted to the frame's own chunk. Right: the chunk plus the frames before it (the left context), which is what streaming uses. Drawn with the training code's own mask rule for 48 frames in chunks of 8 (160 ms) and a left context of 16 frames; a frame never sees audio that has not been spoken yet.</em></p>
+<p><em>Figure 2: What a frame may use, drawn on a real 9.5 s clip (FLEURS km validation 0000; each bar is 80 ms of its loudness). Offline, every frame attends to the whole utterance. Streaming, the ninth 640 ms chunk (orange) attends to itself and the 2.56 s before it (yellow, held in the cache); older audio (grey) is no longer used, and the rest has not been spoken yet. The small grids are the attention masks: rows are frames, columns the frames they use.</em></p>
 
 | What the offline model assumes | What streaming needs | What we changed in training |
 | --- | --- | --- |
@@ -103,10 +103,10 @@ A speech encoder trained on whole utterances cannot simply be fed audio piece by
 | The convolutional position encoder reads frames on both sides | Future frames do not exist yet | Zero-future positional conv: it reads the real frames before it and inside its chunk, and zeros after the chunk's end |
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/streaming_training.png" width="1000" alt="Each training batch is full-context or chunked; both train the same weights with a CTC loss, and clean full-context clips also get a KL term to a frozen anchor model" />
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/streaming_training.png" width="1000" alt="The training data, the two kinds of batch (full context and chunked with random chunk size and left context), the three parts that stop looking ahead in a chunked batch, and the losses" />
 </p>
 
-<p><em>Figure 3: The training recipe. The six extra Khmer corpora and noise, reverberation and speed augmentation feed every batch. Half of the batches are full-context, half are chunked with a chunk size drawn between 160 ms and 1.28 s and a left context of none, 1.28, 2.56 or 5.12 s. Both kinds update the same weights, so one model serves files and live audio. A KL term to a frozen earlier model, on clean full-context clips only, keeps English from drifting.</em></p>
+<p><em>Figure 3: What karna-base was taught. Every batch is full context, as for a file, or chunked, with a chunk size of 160 ms to 1.28 s and a left context of none, 1.28, 2.56 or 5.12 s drawn at random. In a chunked batch, attention, the position convolution and the normalisation stop using audio after the chunk. Both kinds train the same weights with a CTC loss; on clean full-context clips, a KL term to a frozen copy of the starting model keeps English steady.</em></p>
 
 - **A mix of both.** Every batch is full context or chunked, so one set of weights serves files and live audio. Drawing the chunk size and the left context at random makes the model robust to the chunk size chosen at run time (the sweep in §4.1 covers 160 ms to 1,280 ms).
 - **Why zeros after the chunk.** Removing the future taps of the positional convolution outright made the released model output nothing (CER 1.000). Reading zeros after the chunk is what the convolution already sees at the end of an utterance, so the model recovered within about 80 training steps.
@@ -116,10 +116,10 @@ A speech encoder trained on whole utterances cannot simply be fed audio piece by
 ### How it runs
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/streaming_runtime.png" width="1000" alt="Audio arrives in 640 ms chunks; each chunk is encoded once with cached positional-convolution frames and attention keys and values, and appends characters to the text" />
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/Karna/master/assets/streaming_runtime.png" width="1000" alt="The clip streamed by karna-base, steps 7 to 13: each step encodes one 640 ms chunk against the cached 2.56 s and appends the Khmer characters it produced; earlier text never changes" />
 </p>
 
-<p><em>Figure 4: One step of native streaming. Each 640 ms chunk goes through the network once, with the cached frames of the positional convolution and the cached attention keys and values of the last 2.56 s. The CTC argmax of the chunk's frames is appended to the text and never rewritten. Optionally a finished sentence is decoded once more with full context, beam search and the language model.</em></p>
+<p><em>Figure 4: The same clip streamed by karna-base, steps 7 to 13 of 15. Each step encodes one new 640 ms chunk (orange) against the cache of the last 2.56 s (yellow) and appends the characters it produced (highlighted). Text already written never changes, and a pause adds nothing. The text is the model's real output (greedy, language auto); the reference begins កាលដើមឡើយ, so the first word is one character off. Optionally a finished sentence is decoded once more with full context, beam search and the language model.</em></p>
 
 The exported `stream.onnx` is one such step: it takes the chunk's normalised samples, the caches and a language bias, and returns the chunk's CTC ids and the updated caches (at most 128 frames, 2.56 s, are kept). The running sums, buffering and endpointing stay in numpy, in `karna/inference/stream_engine.py`. Its output equals the PyTorch streaming mode id for id (3,377 of 3,377 on 68 s of speech), and because each chunk sees a fixed-size cache, the cost per chunk does not grow with the stream: 6.2 ms per 640 ms chunk on a GPU, 31 ms on a CPU, with memory flat over 52.6 minutes.
 
